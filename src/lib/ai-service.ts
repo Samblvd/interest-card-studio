@@ -1,6 +1,19 @@
-import { request } from './platform-adapter';
+import { createAbortScope } from '../shared/abort-scope';
+import { apiBase } from './platform-adapter';
 import { trialDocument } from './card-sdk';
-import type { CardVersion } from '../types';
+import type { CardVersion, StreamProgress } from '../types';
+
+export class TrialFailedError extends Error {
+  detail: string;
+  failedHtml: string;
+
+  constructor(detail: string, failedHtml: string) {
+    super('新版试运行时出错：' + detail);
+    this.name = 'TrialFailedError';
+    this.detail = detail;
+    this.failedHtml = failedHtml;
+  }
+}
 
 function trial(html: string, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -10,18 +23,23 @@ function trial(html: string, signal: AbortSignal) {
     frame.style.cssText = 'position:fixed;left:-200vw;width:390px;height:650px;border:0';
     frame.inert = true;
     frame.srcdoc = trialDocument(html);
-    const timer = setTimeout(() => finish(false), 5000);
-    function finish(ok: boolean) {
+    const timer = setTimeout(() => finish(false, '页面启动超时（5 秒未就绪）'), 5000);
+    function finish(ok: boolean, detail?: string) {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
       window.removeEventListener('message', receive);
       frame.remove();
       if (ok) resolve();
-      else reject(signal.reason ?? new Error('新版启动失败，请重试或简化这次改动。'));
+      else if (signal.aborted) reject(signal.reason);
+      else reject(new TrialFailedError(detail || '页面未能正常启动', html));
     }
-    function abort() { finish(false); }
+    function abort() {
+      finish(false);
+    }
     function receive(event: MessageEvent) {
-      if (event.source === frame.contentWindow && event.data?.trial) finish(event.data.trial === 'ready');
+      if (event.source === frame.contentWindow && event.data?.trial) {
+        finish(event.data.trial === 'ready', typeof event.data.error === 'string' ? event.data.error : undefined);
+      }
     }
     signal.addEventListener('abort', abort);
     window.addEventListener('message', receive);
@@ -29,12 +47,136 @@ function trial(html: string, signal: AbortSignal) {
   });
 }
 
-export async function generate(idea: string, base: CardVersion | undefined, signal: AbortSignal, checking: () => void) {
-  const result = await request<Pick<CardVersion, 'html' | 'title' | 'summary'>>('ai/generate', {
-    idea, base: base && { id: base.id, html: base.html },
-  }, signal);
+type GeneratedCardPayload = Pick<CardVersion, 'html' | 'title' | 'summary' | 'nextSteps'>;
+
+async function requestStreamGenerate(
+  payload: Record<string, unknown>,
+  signal: AbortSignal,
+  onProgress: (p: StreamProgress) => void,
+): Promise<GeneratedCardPayload> {
+  const scope = createAbortScope([signal], 125000);
+  try {
+    const res = await fetch(apiBase() + 'ai/generate', {
+      method: 'POST',
+      signal: scope.signal,
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream, application/json',
+      },
+      body: JSON.stringify({ ...payload, stream: true }),
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok) {
+      let message = '请求失败，请稍后重试。';
+      try {
+        const errData = await res.json();
+        if (typeof errData?.error === 'string') message = errData.error;
+      } catch {}
+      throw new Error(message);
+    }
+
+    if (!contentType.includes('text/event-stream') || !res.body) {
+      return (await res.json()) as GeneratedCardPayload;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let currentEvent = 'message';
+    let donePayload: GeneratedCardPayload | null = null;
+    let streamError: string | null = null;
+
+    const handleBlock = (block: string) => {
+      const lines = block.split(/\r?\n/);
+      let eventName = 'message';
+      const dataLines: string[] = [];
+      for (const raw of lines) {
+        if (!raw || raw.startsWith(':')) continue;
+        if (raw.startsWith('event:')) {
+          eventName = raw.slice(6).trim();
+        } else if (raw.startsWith('data:')) {
+          dataLines.push(raw.slice(5).trim());
+        }
+      }
+      if (!dataLines.length) return;
+      currentEvent = eventName;
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(dataLines.join('\n'));
+      } catch {
+        return;
+      }
+      if (currentEvent === 'progress') {
+        onProgress({
+          stage: (parsed.stage as StreamProgress['stage']) || 'thinking',
+          chars: Number(parsed.chars || 0),
+          summaryPreview: typeof parsed.summaryPreview === 'string' ? parsed.summaryPreview : '',
+        });
+      } else if (currentEvent === 'done') {
+        donePayload = parsed as unknown as GeneratedCardPayload;
+      } else if (currentEvent === 'error') {
+        streamError = typeof parsed.error === 'string' ? parsed.error : 'AI 暂时没有完成创作，请稍后重试。';
+      }
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let splitIdx = buffer.indexOf('\n\n');
+        while (splitIdx !== -1) {
+          handleBlock(buffer.slice(0, splitIdx));
+          buffer = buffer.slice(splitIdx + 2);
+          splitIdx = buffer.indexOf('\n\n');
+        }
+      }
+      if (buffer.trim()) handleBlock(buffer);
+    } finally {
+      reader.releaseLock();
+    }
+
+    if (streamError) throw new Error(streamError);
+    if (!donePayload) throw new Error('连接提前中断，请重试。');
+    return donePayload;
+  } catch (error) {
+    if (signal.aborted) throw signal.reason;
+    if (scope.signal.aborted) throw new Error('等待超时，请尝试更小的改动再重试。');
+    if (error instanceof TypeError || error instanceof SyntaxError) {
+      throw new Error('没有收到工坊服务的回复，请检查网络和课件入口。');
+    }
+    throw error;
+  } finally {
+    scope.dispose();
+  }
+}
+
+export async function generate(
+  idea: string,
+  base: CardVersion | undefined,
+  signal: AbortSignal,
+  onProgress: (p: StreamProgress) => void,
+  onChecking: () => void,
+  runtimeError?: string,
+) {
+  const result = await requestStreamGenerate(
+    {
+      idea,
+      base: base && { id: base.id, html: base.html },
+      ...(runtimeError ? { runtimeError } : {}),
+    },
+    signal,
+    onProgress,
+  );
   signal.throwIfAborted();
-  checking();
+  onChecking();
   await trial(result.html, signal);
-  return { ...result, prompt: idea, id: crypto.randomUUID() };
+  return {
+    ...result,
+    prompt: idea,
+    id: crypto.randomUUID(),
+    createdAt: Date.now(),
+  };
 }

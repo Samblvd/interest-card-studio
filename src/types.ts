@@ -5,6 +5,7 @@ export interface Session {
   role: string;
   kind: string;
   name: string;
+  className?: string;
   classId?: string;
   school?: string;
   dataMode: string;
@@ -15,8 +16,17 @@ export interface CardVersion {
   parentId?: string;
   title: string;
   summary: string;
+  nextSteps?: string[];
   html: string;
   prompt: string;
+  createdAt?: number;
+  starred?: boolean;
+}
+
+export interface PublishedMeta {
+  title: string;
+  icon: string;
+  description: string;
 }
 
 export interface CardProject {
@@ -25,6 +35,16 @@ export interface CardProject {
   versions: CardVersion[];
   activeVersionId?: string;
   publishedGalleryId?: string;
+  publishedMeta?: PublishedMeta;
+}
+
+export interface GalleryFeedbackItem {
+  id: string;
+  authorId?: string;
+  authorName: string;
+  content: string;
+  createdAt: number;
+  resolved?: boolean;
 }
 
 export interface GalleryCard {
@@ -33,7 +53,11 @@ export interface GalleryCard {
   icon: string;
   description: string;
   authorName: string;
-  html: string;
+  authorId?: string;
+  versionNumber?: number;
+  html?: string;
+  feedback?: GalleryFeedbackItem[];
+  feedbackCount?: number;
   likes: number;
   likedByMe?: boolean;
   plays: number;
@@ -52,4 +76,58 @@ export interface LeaderboardEntry {
 export interface CardDatabaseState {
   leaderboard: LeaderboardEntry[];
   votes: Record<string, number>;
+}
+
+export interface WorkspaceResponse {
+  projects: CardProject[];
+  updatedAt: number;
+  feedbackByCard: Record<string, GalleryFeedbackItem[]>;
+}
+
+export interface StreamProgress {
+  stage: 'thinking' | 'writing_summary' | 'writing_code' | 'validating';
+  chars: number;
+  summaryPreview: string;
+}
+
+export interface TeacherStudentSummary {
+  studentId: string;
+  studentName: string;
+  className: string;
+  projectCount: number;
+  currentTitle: string;
+  currentVersionCount: number;
+  totalVersions: number;
+  totalGenerations: number;
+  consecutiveErrors: number;
+  lastPrompt: string;
+  lastError: string;
+  lastStatus: 'idle' | 'generating' | 'error' | 'published';
+  lastActiveAt: number;
+  idleMinutes: number;
+  needsAttention: boolean;
+  publishedCount: number;
+  publishedCardIds: string[];
+}
+
+export interface TeacherOverview {
+  className: string;
+  students: TeacherStudentSummary[];
+  gallery: GalleryCard[];
+  summary: {
+    totalStudents: number;
+    activeCount: number;
+    publishedCount: number;
+    galleryCount: number;
+    stuckCount: number;
+    totalVersions: number;
+  };
+}
+
+export interface TeacherStudentDetail {
+  studentId: string;
+  studentName: string;
+  className: string;
+  updatedAt: number;
+  projects: CardProject[];
 }

@@ -8,6 +8,7 @@ interface CardPreviewFrameProps {
   playerName: string;
   deviceMode: 'phone' | 'desktop';
   reloadNonce: number;
+  onRuntimeError?: (message: string) => void;
 }
 
 export function CardPreviewFrame({
@@ -16,8 +17,11 @@ export function CardPreviewFrame({
   playerName,
   deviceMode,
   reloadNonce,
+  onRuntimeError,
 }: CardPreviewFrameProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const errorCallbackRef = useRef(onRuntimeError);
+  errorCallbackRef.current = onRuntimeError;
 
   const srcDoc = useMemo(() => {
     if (!html) return '';
@@ -33,10 +37,17 @@ export function CardPreviewFrame({
         reqId?: string;
         cardId?: string;
         action?: string;
+        message?: string;
         payload?: Record<string, unknown>;
       };
-      if (!msg || msg.channel !== 'INTEREST_CARD_STUDIO' || !msg.reqId) return;
+      if (!msg) return;
 
+      if (msg.channel === 'INTEREST_CARD_STUDIO_ERROR' && msg.cardId === cardId && typeof msg.message === 'string') {
+        errorCallbackRef.current?.(msg.message);
+        return;
+      }
+
+      if (msg.channel !== 'INTEREST_CARD_STUDIO' || !msg.reqId) return;
       if (msg.cardId !== cardId || typeof msg.reqId !== 'string') return;
       const targetCardId = cardId;
       let result: unknown = null;

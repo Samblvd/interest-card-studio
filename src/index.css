@@ -26,33 +26,37 @@ button:focus-visible,.picker:focus-within { outline:3px solid #a5b4fc; outline-o
 .action.primary:not(:disabled):hover { background:#303dbb }
 .picker select { position:absolute; inset:0; width:100%; height:100%; opacity:0 }
 .start { overflow:auto; display:flex; flex:1; background:radial-gradient(ellipse at 50% 44%, #fff, transparent 70%),radial-gradient(#cdd2e580 .85px,transparent .95px) 0 0/21px 21px }
-.start-inner { margin:auto; width:min(720px,92%); text-align:center; padding:32px 0 8vh }
-.art { width:190px; margin:0 auto 20px; filter:drop-shadow(0 9px 10px #34427a18) }
-.start h1,.center-state h1 { font-size:clamp(23px,3.1vw,40px); letter-spacing:-.04em; font-weight:750; line-height:1.3 }
-.start-inner>p { font-size:16px; color:var(--muted); margin:14px 0 30px }
-.composer { background:white; border:1px solid #d0d6e9; box-shadow:0 10px 32px #2737840d; border-radius:20px; padding:19px; text-align:left }
+.start-inner { margin:auto; width:min(760px,92%); text-align:center; padding:32px 0 8vh }
+.art { width:180px; margin:0 auto 18px; filter:drop-shadow(0 9px 10px #34427a18) }
+.start h1,.center-state h1 { font-size:clamp(23px,3.1vw,38px); letter-spacing:-.04em; font-weight:750; line-height:1.3 }
+.start-inner>p { font-size:15px; color:var(--muted); margin:12px 0 24px }
+.composer { background:white; border:1px solid #d0d6e9; box-shadow:0 10px 32px #2737840d; border-radius:20px; padding:16px 18px; text-align:left }
 .composer:focus-within { border-color:#838feb; box-shadow:0 0 0 3px #606ae415 }
-.composer textarea { resize:none; width:100%; display:block; outline:none; font-size:17px; line-height:1.6 }
-.composer-foot { justify-content:space-between; margin-top:12px; color:var(--muted); font-size:13px }
-.ideas { justify-content:center; flex-wrap:wrap; margin-top:20px }
-.ideas button { border:1px solid var(--line); background:#ffffffd9; border-radius:20px; padding:8px 15px; color:#505c79 }
-.ideas button:hover { border-color:#8893ed; color:var(--blue) }
-.problem { padding:10px; font-size:14px; color:#a63521; background:#ffefea; border-radius:8px; margin:6px }
-.notice { position:fixed; top:64px; left:50%; transform:translateX(-50%); z-index:60; padding:10px 16px; color:white; background:#222844; border-radius:12px }
-.desk { flex:1; min-height:0; display:grid; grid-template-columns:clamp(335px,32%,500px) 1fr }
+.composer textarea { resize:none; width:100%; display:block; outline:none; font-size:16px; line-height:1.6 }
+.composer-foot { justify-content:space-between; margin-top:10px; color:var(--muted); font-size:13px }
+.ideas { justify-content:center; flex-wrap:wrap; margin-top:16px }
+.ideas button { border:1px solid var(--line); background:#ffffffd9; border-radius:20px; padding:8px 14px; color:#505c79; font-size:13px; transition:all .15s }
+.ideas button:hover { border-color:#8893ed; color:var(--blue); background:#fff }
+.problem { padding:10px 12px; font-size:13px; color:#a63521; background:#ffefea; border-radius:10px; margin:6px 0 0 }
+.notice { position:fixed; top:64px; left:50%; transform:translateX(-50%); z-index:60; padding:10px 16px; color:white; background:#222844; border-radius:12px; box-shadow:0 8px 24px #00000024 }
+.desk { flex:1; min-height:0; display:grid; grid-template-columns:clamp(350px,34%,510px) 1fr }
 .dialogue,.stage { display:flex; flex-direction:column; min-height:0; min-width:0 }
 .dialogue { background:white; border-right:1px solid var(--line) }
-.dialogue .composer { margin:12px; padding:12px; border-radius:16px }
-.dialogue textarea { font-size:15px }
+.dialogue .composer { margin:12px; padding:12px 14px; border-radius:16px }
+.dialogue textarea { font-size:14.5px }
 .bar { min-height:55px; padding:7px 16px }
 .bar strong { font-size:15px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-right:auto }
 .bar small { color:var(--muted); white-space:nowrap }
-.versions { flex:1; overflow:auto; padding:18px; overflow-wrap:anywhere }
-.bubble { background:#eef0ff; padding:11px 15px; border-radius:16px 16px 4px 16px; margin:0 0 12px auto; white-space:pre-wrap; width:fit-content; max-width:90% }
-.version { width:100%; text-align:left; padding:13px; border-radius:12px; margin-bottom:22px; border:1px solid var(--line); color:var(--muted) }
+.versions { flex:1; overflow:auto; padding:16px; overflow-wrap:anywhere }
+.bubble { background:#eef0ff; padding:10px 14px; border-radius:16px 16px 4px 16px; margin:0 0 10px auto; white-space:pre-wrap; width:fit-content; max-width:92%; font-size:13.5px; line-height:1.55 }
+.version-wrap { position:relative; margin-bottom:20px }
+.version { width:100%; text-align:left; padding:12px 36px 12px 13px; border-radius:12px; border:1px solid var(--line); color:var(--muted); background:white; transition:all .15s }
 .version[aria-current=true],.version:hover { border-color:#919af4; color:var(--blue); background:#fafaff }
-.version small { float:right; font-size:13px }
-.version p { color:var(--ink); margin-top:6px; line-height:1.7 }
+.version small { font-size:12px; flex-shrink:0 }
+.version p { color:var(--ink); margin-top:6px; line-height:1.65; font-size:13px }
+.star-btn { position:absolute; right:8px; bottom:10px; padding:5px; border-radius:8px; color:#94a3b8; transition:all .15s }
+.star-btn:hover { background:#fef3c7; color:#d97706 }
+.star-btn.starred { color:#d97706 }
 .playground { min-height:0; padding:16px; flex:1; display:flex; align-items:center; justify-content:center }
 .wide-frame,.phone-frame { overflow:hidden; height:100%; width:100%; background:white; border:1px solid var(--line); border-radius:14px }
 .phone-frame { max-width:390px; max-height:815px; border:7px solid var(--ink); border-radius:28px }
@@ -77,8 +81,8 @@ button:focus-visible,.picker:focus-within { outline:3px solid #a5b4fc; outline-o
   .playground { padding:6px }
   .brand { font-size:15px }
   .art { width:145px }
-  .studio-head .action,.ideas button { font-size:13px; padding:6px }
-  .start-inner>p { font-size:14px; margin:12px 0 22px }
+  .studio-head .action,.ideas button { font-size:13px; padding:6px 10px }
+  .start-inner>p { font-size:14px; margin:12px 0 20px }
   .composer { padding:14px }
   .composer-foot { font-size:12px }
   .account { margin-left:auto }

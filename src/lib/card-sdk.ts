@@ -9,6 +9,29 @@ function buildStudioBridgeScript(cardId: string, playerName: string): string {
   var pending = Object.create(null);
   var seq = 0;
 
+  function reportRuntimeError(msg) {
+    try {
+      window.parent.postMessage({
+        channel: 'INTEREST_CARD_STUDIO_ERROR',
+        cardId: CARD_ID,
+        message: String(msg || '运行出错').slice(0, 300)
+      }, '*');
+    } catch (e) {}
+  }
+
+  window.addEventListener('error', function (ev) {
+    var detail = ev && ev.message ? ev.message : '脚本运行出错';
+    if (ev && ev.lineno) detail += ' (第 ' + ev.lineno + ' 行)';
+    reportRuntimeError(detail);
+  });
+  window.addEventListener('unhandledrejection', function (ev) {
+    var reason = ev && ev.reason;
+    reportRuntimeError(reason && reason.message ? reason.message : String(reason || '异步操作出错'));
+  });
+  window.addEventListener('securitypolicyviolation', function (ev) {
+    reportRuntimeError('安全策略拦截：' + (ev && ev.violatedDirective ? ev.violatedDirective : '禁止外部资源'));
+  });
+
   function callHost(action, payload) {
     return new Promise(function (resolve) {
       var reqId = 'cs_' + (++seq) + '_' + Date.now();
@@ -138,7 +161,7 @@ function buildOfflineFallbackScript(cardId: string): string {
 const policy = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'">`;
 
 function inject(html: string, script: string) {
-  const doc = html.replace(/^<!doctype\s+html>\s*<html\b[^>]*>\s*<head\b[^>]*>/i, prefix => prefix + policy + script);
+  const doc = html.replace(/^<!doctype\s+html>\s*(?:<!--[\s\S]*?-->\s*)*<html\b[^>]*>\s*(?:<!--[\s\S]*?-->\s*)*<head\b[^>]*>/i, (prefix) => prefix + policy + script);
   return doc === html ? '<p>作品格式不完整。</p>' : doc;
 }
 
@@ -153,17 +176,34 @@ export function buildStandaloneHtmlFile(html: string, cardId: string) {
 }
 
 export function trialDocument(html: string) {
-  return inject(html, `<script>
+  return inject(
+    html,
+    `<script>
     (() => {
-    let cardStartupFailed = false;
-    const reportCardStartupError = () => { cardStartupFailed = true; };
-    addEventListener("error", reportCardStartupError);
-    addEventListener("unhandledrejection", reportCardStartupError);
-    addEventListener("securitypolicyviolation", reportCardStartupError);
+    let firstError = '';
+    const recordError = (msg) => { if (!firstError) firstError = String(msg || '脚本启动失败').slice(0, 260); };
+    addEventListener("error", (e) => {
+      const m = e && e.message ? e.message : '脚本语法或运行错误';
+      recordError(e && e.lineno ? m + ' (第 ' + e.lineno + ' 行)' : m);
+    });
+    addEventListener("unhandledrejection", (e) => {
+      const r = e && e.reason;
+      recordError(r && r.message ? r.message : String(r || '未处理的异步错误'));
+    });
+    addEventListener("securitypolicyviolation", (e) => {
+      recordError('禁止加载外部资源 (' + (e && e.violatedDirective || 'CSP') + ')');
+    });
     addEventListener("load", () => setTimeout(() => {
       const visible = document.body && (document.body.innerText.trim() || document.body.querySelector("canvas,svg,img,input,button"));
-      parent.postMessage({trial: visible && !cardStartupFailed ? 'ready' : 'error'}, '*');
-    }, 100));
+      if (firstError) {
+        parent.postMessage({trial: 'error', error: firstError}, '*');
+      } else if (!visible) {
+        parent.postMessage({trial: 'error', error: '页面启动后没有渲染任何可见内容'}, '*');
+      } else {
+        parent.postMessage({trial: 'ready'}, '*');
+      }
+    }, 150));
     })();
-  </script>` + buildOfflineFallbackScript('trial'));
+  </script>` + buildOfflineFallbackScript('trial'),
+  );
 }

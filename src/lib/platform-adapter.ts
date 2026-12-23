@@ -1,20 +1,39 @@
 import { createAbortScope } from '../shared/abort-scope';
-import type { CardDatabaseState, LeaderboardEntry } from '../types';
+import type {
+  CardDatabaseState,
+  CardProject,
+  GalleryCard,
+  GalleryFeedbackItem,
+  LeaderboardEntry,
+  TeacherOverview,
+  TeacherStudentDetail,
+  WorkspaceResponse,
+} from '../types';
 
 export function apiBase() {
   const path = location.pathname.replace(/\/index\.html$/, '').replace(/\/$/, '');
   return path + '/api/';
 }
 
-export async function request<T>(route: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const scope = createAbortScope(signal ? [signal] : [], route === 'ai/generate' ? 125000 : 15000);
+export async function request<T>(
+  route: string,
+  body?: unknown,
+  signal?: AbortSignal,
+  methodOverride?: 'GET' | 'POST' | 'DELETE',
+): Promise<T> {
+  const scope = createAbortScope(signal ? [signal] : [], route === 'ai/generate' ? 125000 : 18000);
+  const method = methodOverride ?? (body === undefined ? 'GET' : 'POST');
   try {
     const result = await fetch(apiBase() + route, {
       signal: scope.signal,
       cache: 'no-store',
-      ...(body === undefined ? {} : {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-      }),
+      method,
+      ...(body === undefined
+        ? {}
+        : {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
     });
     const data = await result.json();
     if (!result.ok) throw new Error(typeof data?.error === 'string' ? data.error : '请求失败，请稍后重试。');
@@ -22,11 +41,43 @@ export async function request<T>(route: string, body?: unknown, signal?: AbortSi
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
     if (scope.signal.aborted) throw new Error('等待超时，请稍后重试。');
-    if (error instanceof TypeError || error instanceof SyntaxError) throw new Error('没有收到工坊服务的回复，请检查网络和课件入口。');
+    if (error instanceof TypeError || error instanceof SyntaxError) {
+      throw new Error('没有收到工坊服务的回复，请检查网络和课件入口。');
+    }
     throw error;
   } finally {
     scope.dispose();
   }
+}
+
+export function fetchWorkspace(signal?: AbortSignal) {
+  return request<WorkspaceResponse>('workspace', undefined, signal);
+}
+
+export function saveWorkspace(projects: CardProject[], signal?: AbortSignal) {
+  return request<{ ok: boolean; updatedAt: number }>('workspace', { projects }, signal);
+}
+
+export function reportWorkspaceError(error: string, prompt?: string) {
+  return request<{ ok: boolean }>('workspace/error', { error, prompt }).catch(() => ({ ok: false }));
+}
+
+export function fetchGalleryDetail(id: string) {
+  return request<{ card: GalleryCard }>('gallery/' + encodeURIComponent(id));
+}
+
+export function submitGalleryFeedback(id: string, content: string) {
+  return request<{ item: GalleryFeedbackItem; feedback: GalleryFeedbackItem[] }>(
+    'gallery/' + encodeURIComponent(id) + '/feedback',
+    { content },
+  );
+}
+
+export function toggleResolveFeedback(cardId: string, fbId: string) {
+  return request<{ feedback: GalleryFeedbackItem[] }>(
+    'gallery/' + encodeURIComponent(cardId) + '/feedback/' + encodeURIComponent(fbId) + '/resolve',
+    {},
+  );
 }
 
 export function fetchCardDb(id: string) {
@@ -39,4 +90,16 @@ export async function submitCardScore(id: string, entry: Omit<LeaderboardEntry, 
 
 export async function voteInCard(id: string, option: string) {
   return (await request<CardDatabaseState>('cards/' + encodeURIComponent(id) + '/votes', { option })).votes;
+}
+
+export function fetchTeacherOverview(signal?: AbortSignal) {
+  return request<TeacherOverview>('teacher/overview', undefined, signal);
+}
+
+export function fetchTeacherStudentDetail(studentId: string, signal?: AbortSignal) {
+  return request<TeacherStudentDetail>('teacher/students/' + encodeURIComponent(studentId), undefined, signal);
+}
+
+export function deleteTeacherGalleryCard(cardId: string) {
+  return request<{ cards: GalleryCard[] }>('teacher/gallery/' + encodeURIComponent(cardId), undefined, undefined, 'DELETE');
 }
