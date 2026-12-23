@@ -6,26 +6,82 @@
   }
 }
 
-.bg-dot-grid {
-  background-color: #f4f5f8;
-  background-image: radial-gradient(#d1d5db 1px, transparent 1px);
-  background-size: 20px 20px;
+:root { --ink:#20263b; --line:#e0e4ef; --blue:#414fd7; --muted:#63708a; }
+button:not(:disabled),select { cursor:pointer }
+button:disabled { opacity:.55 }
+button:focus-visible,.picker:focus-within { outline:3px solid #a5b4fc; outline-offset:2px }
+.studio-shell,.center-state { height:100vh; height:100dvh; display:flex; flex-direction:column; background:#f6f7fc; color:var(--ink); font-size:14px }
+.center-state { align-items:center; justify-content:center; gap:16px }
+.studio-head,.bar,.action,.brand,.composer-foot,.ideas { display:flex; align-items:center; gap:8px }
+.studio-head,.bar { background:white; border-bottom:1px solid var(--line); flex:none }
+.studio-head { padding:10px 3%; min-height:60px; gap:12px; flex-wrap:wrap }
+.brand { font-weight:800; font-size:18px; letter-spacing:-.5px; margin-right:auto }
+.brand span { display:grid; place-items:center; width:31px; height:31px; border-radius:10px; background:var(--blue); color:white }
+.brand svg { width:19px }
+.action { position:relative; justify-content:center; gap:6px; font-weight:550; border-radius:10px; padding:9px 12px; white-space:nowrap; font-size:14px; min-height:36px; line-height:1.25 }
+.action:not(:disabled):hover,.picker:hover { background:#eef0fb }
+.action svg,.bar>svg { width:17px; height:17px; flex:none }
+.action.primary { background:var(--blue); color:white; padding:12px 18px }
+.action.primary:disabled { opacity:1; background:#7680dd }
+.action.primary:not(:disabled):hover { background:#303dbb }
+.picker select { position:absolute; inset:0; width:100%; height:100%; opacity:0 }
+.start { overflow:auto; display:flex; flex:1; background:radial-gradient(ellipse at 50% 44%, #fff, transparent 70%),radial-gradient(#cdd2e580 .85px,transparent .95px) 0 0/21px 21px }
+.start-inner { margin:auto; width:min(720px,92%); text-align:center; padding:32px 0 8vh }
+.art { width:190px; margin:0 auto 20px; filter:drop-shadow(0 9px 10px #34427a18) }
+.start h1,.center-state h1 { font-size:clamp(23px,3.1vw,40px); letter-spacing:-.04em; font-weight:750; line-height:1.3 }
+.start-inner>p { font-size:16px; color:var(--muted); margin:14px 0 30px }
+.composer { background:white; border:1px solid #d0d6e9; box-shadow:0 10px 32px #2737840d; border-radius:20px; padding:19px; text-align:left }
+.composer:focus-within { border-color:#838feb; box-shadow:0 0 0 3px #606ae415 }
+.composer textarea { resize:none; width:100%; display:block; outline:none; font-size:17px; line-height:1.6 }
+.composer-foot { justify-content:space-between; margin-top:12px; color:var(--muted); font-size:13px }
+.ideas { justify-content:center; flex-wrap:wrap; margin-top:20px }
+.ideas button { border:1px solid var(--line); background:#ffffffd9; border-radius:20px; padding:8px 15px; color:#505c79 }
+.ideas button:hover { border-color:#8893ed; color:var(--blue) }
+.problem { padding:10px; font-size:14px; color:#a63521; background:#ffefea; border-radius:8px; margin:6px }
+.notice { position:fixed; top:64px; left:50%; transform:translateX(-50%); z-index:60; padding:10px 16px; color:white; background:#222844; border-radius:12px }
+.desk { flex:1; min-height:0; display:grid; grid-template-columns:clamp(335px,32%,500px) 1fr }
+.dialogue,.stage { display:flex; flex-direction:column; min-height:0; min-width:0 }
+.dialogue { background:white; border-right:1px solid var(--line) }
+.dialogue .composer { margin:12px; padding:12px; border-radius:16px }
+.dialogue textarea { font-size:15px }
+.bar { min-height:55px; padding:7px 16px }
+.bar strong { font-size:15px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-right:auto }
+.bar small { color:var(--muted); white-space:nowrap }
+.versions { flex:1; overflow:auto; padding:18px; overflow-wrap:anywhere }
+.bubble { background:#eef0ff; padding:11px 15px; border-radius:16px 16px 4px 16px; margin:0 0 12px auto; white-space:pre-wrap; width:fit-content; max-width:90% }
+.version { width:100%; text-align:left; padding:13px; border-radius:12px; margin-bottom:22px; border:1px solid var(--line); color:var(--muted) }
+.version[aria-current=true],.version:hover { border-color:#919af4; color:var(--blue); background:#fafaff }
+.version small { float:right; font-size:13px }
+.version p { color:var(--ink); margin-top:6px; line-height:1.7 }
+.playground { min-height:0; padding:16px; flex:1; display:flex; align-items:center; justify-content:center }
+.wide-frame,.phone-frame { overflow:hidden; height:100%; width:100%; background:white; border:1px solid var(--line); border-radius:14px }
+.phone-frame { max-width:390px; max-height:815px; border:7px solid var(--ink); border-radius:28px }
+.delivery { justify-content:flex-end; border-top:1px solid var(--line); border-bottom:none }
+.delivery button:first-child { margin-right:auto }
+.mobile { display:none }
+@media(min-width:801px) {
+  .expanded { grid-template-columns:1fr }
+  .expanded .dialogue { display:none }
 }
-
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+@media(max-width:1100px) {
+  .bar,.studio-head { gap:4px; padding:6px 10px }
+  .action { padding:8px }
+  .tools span { display:none }
 }
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.45);
-  border-radius: 999px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.65);
+@media(max-width:800px) {
+  .desk { display:flex }
+  .mobile { display:flex }
+  .wide-only,.desk.show-preview .dialogue { display:none }
+  .desk:not(.show-preview) .stage { position:absolute; left:-200vw; height:70vh; visibility:hidden }
+  .stage,.dialogue { width:100% }
+  .playground { padding:6px }
+  .brand { font-size:15px }
+  .art { width:145px }
+  .studio-head .action,.ideas button { font-size:13px; padding:6px }
+  .start-inner>p { font-size:14px; margin:12px 0 22px }
+  .composer { padding:14px }
+  .composer-foot { font-size:12px }
+  .account { margin-left:auto }
+  .tools { flex-wrap:wrap }
+  .tools strong { max-width:25vw }
 }

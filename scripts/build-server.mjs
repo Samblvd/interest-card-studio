@@ -7,5 +7,7 @@ const rootDir = path.resolve(__dirname, '..');
 const outDir = path.join(rootDir, 'dist-server');
 
 await fs.mkdir(outDir, { recursive: true });
-await fs.copyFile(path.join(rootDir, 'server', 'index.mjs'), path.join(outDir, 'server.mjs'));
-console.log('Built dist-server/server.mjs');
+await fs.copyFile(path.join(rootDir, 'sdk', 'server.cjs'), path.join(outDir, 'rdfz-sdk.cjs'));
+await fs.copyFile(path.join(rootDir, 'server', 'app.cjs'), path.join(outDir, 'server.cjs'));
+await fs.copyFile(path.join(rootDir, 'server', 'generation.cjs'), path.join(outDir, 'generation.cjs'));
+console.log('Built dist-server/server.cjs, generation.cjs and rdfz-sdk.cjs');

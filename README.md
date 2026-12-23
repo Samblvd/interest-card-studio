@@ -1,43 +1,25 @@
-# AI 兴趣卡工坊（Interest Card Studio）
+# AI 兴趣卡工坊
 
-面向初中生的零代码单文件 HTML 互动创作工坊：学生无需懂代码、无需部署，只需选定预设或自己上传的离线素材、勾选互动积木（排行榜/投票/倒计时/3D 翻卡），或导入之前的期末报告思路，与 AI 对话即可在右侧实时试玩，支持一键发布到全班展厅并下载离线单文件 `.html`。
+学生用文字描述玩法，服务端向 AI 请求完整的单文件网页。新版本通过基础检查和隔离试运行后进入创作记录。选择任意旧版继续修改会保留后续版本。可以下载 HTML，或主动发布到展厅让其他人试玩、复制和下载。
 
-## 构建与启动
+## 开发和验证
 
-```bash
+使用 Node 24 和 pnpm 10.33。安装后运行以下命令。
+
+```sh
 pnpm install --frozen-lockfile
-pnpm run build
+pnpm typecheck
+node --test tests/studio.test.mjs
+pnpm build
+pnpm start
 ```
 
-- **前端静态产物目录**：`dist/`（包含 `index.html`，支持 `NEXT_PUBLIC_BASE_PATH` 子目录部署）
-- **独立后台产物目录与启动入口**：`dist-server/server.mjs`（零原生依赖，脱离源码树后可直接 `node dist-server/server.mjs` 启动）
-- **健康检查接口**：`GET /api/health`（匿名返回 `200`）
+本机默认访问 http://127.0.0.1:5178 。本地独立服务只用于开发，未启用平台身份校验。通过服务进程环境设置 DEEPSEEK_API_KEY，可选 DEEPSEEK_BASE_URL 和 DEEPSEEK_MODEL。凭据不进入客户端或仓库。没有模型时明确报错，无模板回退。仅启动 Vite 不提供模型服务。
 
-## 环境变量说明（仅服务端读取，浏览器不存密钥）
+## rdfz.ai
 
-| 环境变量 | 说明 | 默认值 |
-| :--- | :--- | :--- |
-| `PORT` | 服务端监听端口 | `5178` |
-| `HOSTNAME` | 服务端监听地址 | `0.0.0.0` |
-| `DATA_DIR` | JSON 文件存储目录（全班展厅、排行榜、投票、思路库） | `./data` |
-| `DEEPSEEK_API_KEY` | 模型服务密钥（可选；未配置时自动降级为内置本地演示模式） | 空 |
-| `DEEPSEEK_BASE_URL` | 模型服务地址（可选） | `https://api.deepseek.com/v1` |
-| `DEEPSEEK_MODEL` | 模型名称（可选） | `deepseek-chat` |
-
-## 后端 API 路由（支持子目录相对路径 `./api/...`）
-
-- `GET ./api/health` — 健康检查
-- `POST ./api/ai/generate` — 服务端代理大模型生成单文件 HTML 兴趣卡
-- `GET/POST ./api/gallery`、`POST ./api/gallery/:id/like`、`POST ./api/gallery/:id/play` — 全班展厅读写与点赞统计
-- `GET ./api/cards/:id/db`、`POST ./api/cards/:id/scores`、`POST ./api/cards/:id/votes` — 单张兴趣卡的排行榜与投票存储
-- `GET/POST ./api/notes` — 思路参考库读写
-
-## 本地开发
-
-```bash
-# 仅体验前端与内置演示模式
-pnpm dev
-
-# 完整构建并启动前后端一体化服务
-pnpm run build && pnpm start
-```
+- 同步 lesson.application.json、sdk/server.cjs、server、scripts 及前端全部变动。构建生成 dist 和 dist-server，服务入口为 dist-server/server.cjs。不要提交构建目录、数据或本地配置。
+- 需要课件启用学校数据、平台桥接和模型访问权限。模型调用使用当前请求的 runtimeServices.chatCompletion。服务端只依据平台身份和数据目录授权。会话未登录时点击「学生登录」。登录后才允许生成和发布。
+- API 沿用当前课件挂载前缀。GET api/session 获取会话，POST api/ai/generate 接受 idea 及可选的 base（id、html），服务端生成提示词，返回 title、summary、html。发布探活使用静态首页 /，避免在没有请求上下文时走 SDK 业务接口。带上下文的 GET api/health 只检查服务存活。
+- 草稿和版本按课件路径、学校、班级和身份保存在当前浏览器。旧工坊的无身份草稿不会自动认领。清理浏览器数据前下载作品。导出的 HTML 可独立试玩，离线分数和投票仅在本次打开时保留。发布只提交当前作品及公开资料，不上传对话和历史。
+- 班级模式由宿主按班级隔离，shared 模式使用共享展厅。课堂需要班级内展示时应选班级模式。正式使用前用学生入口验证一次真实生成、从同一版分别改出双人对战和参数实验室、刷新、下载重开、第二台设备访问展厅。

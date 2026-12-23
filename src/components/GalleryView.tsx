@@ -1,14 +1,12 @@
 import { useMemo, useState } from 'react';
 import { Copy, Download, Heart, Monitor, Play, Search, Smartphone, X } from 'lucide-react';
-import { THEME_BY_ID, THEME_PRESETS } from '../data/themes-and-assets';
 import { buildStandaloneHtmlFile } from '../lib/card-sdk';
-import type { AssetItem, GalleryCard, ThemeId } from '../types';
+import type { GalleryCard } from '../types';
 import { CardPreviewFrame } from './CardPreviewFrame';
 
 interface GalleryViewProps {
   cards: GalleryCard[];
   playerName: string;
-  customAssets: AssetItem[];
   onToggleLike: (cardId: string) => void;
   onRecordPlay: (cardId: string) => void;
   onRemixCard: (card: GalleryCard) => void;
@@ -17,13 +15,11 @@ interface GalleryViewProps {
 export function GalleryView({
   cards,
   playerName,
-  customAssets,
   onToggleLike,
   onRecordPlay,
   onRemixCard,
 }: GalleryViewProps) {
   const [query, setQuery] = useState('');
-  const [filterTheme, setFilterTheme] = useState<ThemeId | 'all'>('all');
   const [activeCard, setActiveCard] = useState<GalleryCard | null>(null);
   const [deviceMode, setDeviceMode] = useState<'phone' | 'desktop'>('phone');
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -31,7 +27,6 @@ export function GalleryView({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return cards
-      .filter((c) => (filterTheme === 'all' ? true : c.themeId === filterTheme))
       .filter(
         (c) =>
           !q ||
@@ -40,7 +35,7 @@ export function GalleryView({
           c.authorName.toLowerCase().includes(q),
       )
       .sort((a, b) => b.likes - a.likes || b.publishedAt - a.publishedAt);
-  }, [cards, query, filterTheme]);
+  }, [cards, query]);
 
   function openCard(card: GalleryCard) {
     setActiveCard(card);
@@ -49,7 +44,7 @@ export function GalleryView({
   }
 
   function downloadCard(card: GalleryCard) {
-    const standalone = buildStandaloneHtmlFile(card.html, card.id, customAssets);
+    const standalone = buildStandaloneHtmlFile(card.html, card.id);
     const blob = new Blob([standalone], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -63,9 +58,9 @@ export function GalleryView({
     <div className="mx-auto flex h-[calc(100vh-56px)] max-w-6xl flex-col px-6 py-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-slate-900">全班兴趣卡展厅</h2>
+          <h2 className="text-xl font-bold text-slate-900">兴趣卡展厅</h2>
           <p className="mt-1 text-xs text-slate-500">
-            点开任意同学的作品直接试玩、刷排行榜、点赞，或者点击「做个同款」改出你自己的版本！
+            打开作品试玩，或点复制，在自己的副本上继续创作。
           </p>
         </div>
 
@@ -80,33 +75,12 @@ export function GalleryView({
             />
           </div>
 
-          <div className="flex rounded-xl border border-slate-200 bg-white p-1 text-xs">
-            <button
-              onClick={() => setFilterTheme('all')}
-              className={`rounded-lg px-2.5 py-1 font-medium transition ${
-                filterTheme === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              全部
-            </button>
-            {THEME_PRESETS.map((t) => (
-              <button
-                key={t.id}
-                onClick={() => setFilterTheme(t.id)}
-                className={`rounded-lg px-2.5 py-1 font-medium transition ${
-                  filterTheme === t.id ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                {t.name.split(' · ')[0]}
-              </button>
-            ))}
-          </div>
         </div>
       </div>
 
       <div className="mt-6 grid flex-1 grid-cols-1 gap-4 overflow-y-auto pb-8 sm:grid-cols-2 lg:grid-cols-3">
+        {!filtered.length && <p className="text-sm text-slate-500">这里还没有匹配的作品。</p>}
         {filtered.map((card) => {
-          const theme = THEME_BY_ID[card.themeId];
           return (
             <div
               key={card.id}
@@ -117,12 +91,6 @@ export function GalleryView({
                   <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-2xl">
                     {card.icon}
                   </div>
-                  <span
-                    className="rounded-full px-2.5 py-1 text-[11px] font-semibold"
-                    style={{ background: theme.softBg, color: theme.accent }}
-                  >
-                    {theme.name.split(' · ')[0]}
-                  </span>
                 </div>
 
                 <h3 className="mt-3.5 text-base font-bold text-slate-900">{card.title}</h3>
@@ -231,7 +199,6 @@ export function GalleryView({
                 playerName={playerName}
                 deviceMode={deviceMode}
                 reloadNonce={reloadNonce}
-                customAssets={customAssets}
               />
             </div>
           </div>

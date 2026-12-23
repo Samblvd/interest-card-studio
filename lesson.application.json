@@ -1,0 +1,8 @@
+{
+  "kind": "service",
+  "publicDir": "dist",
+  "entry": "dist-server/server.cjs",
+  "healthPath": "/",
+  "bridge": true,
+  "schoolData": true
+}

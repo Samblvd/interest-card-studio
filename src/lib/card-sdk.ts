@@ -1,26 +1,6 @@
-import { ASSET_BY_ID } from '../data/themes-and-assets';
-import type { AssetItem } from '../types';
-
-/**
- * Replaces {{ASSET:asset-id}} placeholders in generated HTML with offline inline Data URIs
- * (supports both built-in SVG assets and student-uploaded local images).
- */
-export function resolveAssetPlaceholders(html: string, customAssets: AssetItem[] = []): string {
-  const customMap = new Map<string, string>();
-  for (const item of customAssets) {
-    customMap.set(item.id.toLowerCase(), item.dataUri);
-  }
-  return html.replace(/\{\{ASSET:([a-z0-9_-]+)\}\}/gi, (_match, id: string) => {
-    const key = id.toLowerCase();
-    if (customMap.has(key)) return customMap.get(key)!;
-    const found = ASSET_BY_ID[key];
-    return found ? found.dataUri : '';
-  });
-}
-
 function buildStudioBridgeScript(cardId: string, playerName: string): string {
-  const safeCardId = JSON.stringify(cardId);
-  const safePlayerName = JSON.stringify(playerName);
+  const safeCardId = JSON.stringify(cardId).replaceAll('<', '\\u003c');
+  const safePlayerName = JSON.stringify(playerName).replaceAll('<', '\\u003c');
 
   return `<script>
 (function () {
@@ -59,7 +39,7 @@ function buildStudioBridgeScript(cardId: string, playerName: string): string {
 
   window.addEventListener('message', function (ev) {
     var msg = ev && ev.data;
-    if (!msg || msg.channel !== 'INTEREST_CARD_STUDIO_REPLY') return;
+    if (ev.source !== window.parent || !msg || msg.channel !== 'INTEREST_CARD_STUDIO_REPLY') return;
     var fn = pending[msg.reqId];
     if (fn) fn(msg.data);
   });
@@ -99,14 +79,16 @@ function buildOfflineFallbackScript(cardId: string): string {
   return `<script>
 (function () {
   var KEY = ${storageKey};
+  var memory = { leaderboard: [], votes: {} };
   function loadState() {
     try {
       var raw = localStorage.getItem(KEY);
       if (raw) return JSON.parse(raw);
     } catch (e) {}
-    return { leaderboard: [], votes: {} };
+    return memory;
   }
   function saveState(st) {
+    memory = st;
     try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {}
   }
   var player = '本地玩家';
@@ -152,30 +134,36 @@ function buildOfflineFallbackScript(cardId: string): string {
 </script>`;
 }
 
-function injectBeforeHeadClose(html: string, snippet: string, customAssets: AssetItem[] = []): string {
-  const resolved = resolveAssetPlaceholders(html, customAssets);
-  if (/<head[^>]*>/i.test(resolved)) {
-    return resolved.replace(/<head([^>]*)>/i, `<head$1>\n${snippet}`);
-  }
-  if (/<html[^>]*>/i.test(resolved)) {
-    return resolved.replace(/<html([^>]*)>/i, `<html$1>\n<head>${snippet}</head>`);
-  }
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">${snippet}</head><body>${resolved}</body></html>`;
+// Keep the same resource restrictions in preview, trial run and downloaded cards.
+const policy = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'">`;
+
+function inject(html: string, script: string) {
+  const doc = html.replace(/^<!doctype\s+html>\s*<html\b[^>]*>\s*<head\b[^>]*>/i, prefix => prefix + policy + script);
+  return doc === html ? '<p>作品格式不完整。</p>' : doc;
 }
 
-export function buildIframeSrcDoc(
-  rawHtml: string,
-  cardId: string,
-  playerName: string,
-  customAssets: AssetItem[] = [],
-): string {
-  return injectBeforeHeadClose(rawHtml, buildStudioBridgeScript(cardId, playerName), customAssets);
+export function buildIframeSrcDoc(html: string, cardId: string, playerName: string) {
+  return inject(html, buildStudioBridgeScript(cardId, playerName));
 }
 
-export function buildStandaloneHtmlFile(
-  rawHtml: string,
-  cardId: string,
-  customAssets: AssetItem[] = [],
-): string {
-  return injectBeforeHeadClose(rawHtml, buildOfflineFallbackScript(cardId), customAssets);
+export function buildStandaloneHtmlFile(html: string, cardId: string) {
+  const doc = inject(html, buildOfflineFallbackScript(cardId));
+  const src = doc.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>兴趣卡</title><style>body{margin:0}iframe{display:block;width:100%;height:100dvh;border:none}</style></head><body><iframe sandbox="allow-scripts" title="兴趣卡" srcdoc="${src}"></iframe></body></html>`;
+}
+
+export function trialDocument(html: string) {
+  return inject(html, `<script>
+    (() => {
+    let cardStartupFailed = false;
+    const reportCardStartupError = () => { cardStartupFailed = true; };
+    addEventListener("error", reportCardStartupError);
+    addEventListener("unhandledrejection", reportCardStartupError);
+    addEventListener("securitypolicyviolation", reportCardStartupError);
+    addEventListener("load", () => setTimeout(() => {
+      const visible = document.body && (document.body.innerText.trim() || document.body.querySelector("canvas,svg,img,input,button"));
+      parent.postMessage({trial: visible && !cardStartupFailed ? 'ready' : 'error'}, '*');
+    }, 100));
+    })();
+  </script>` + buildOfflineFallbackScript('trial'));
 }

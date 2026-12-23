@@ -6,6 +6,9 @@ const EMOJI_CHOICES = ['🧙', '✨', '🎋', '🦠', '📜', '⚽', '⚡', '�
 
 interface PublishModalProps {
   open: boolean;
+  busy: boolean;
+  error: string;
+  audience: string;
   initialTitle: string;
   initialIcon: string;
   initialDesc: string;
@@ -16,6 +19,7 @@ interface PublishModalProps {
 
 export function PublishModal({
   open,
+  busy, error, audience,
   initialTitle,
   initialIcon,
   initialDesc,
@@ -34,8 +38,8 @@ export function PublishModal({
       <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="text-base font-bold text-slate-900">发布到全班展厅</h3>
-            <p className="mt-0.5 text-xs text-slate-500">当前发布版本：V{versionNumber} · 发布后全班同学都能试玩刷榜</p>
+            <h3 className="text-base font-bold text-slate-900">发布到展厅</h3>
+            <p className="mt-0.5 text-xs text-slate-500">当前发布版本：V{versionNumber} · {audience}可试玩、复制和下载，请勿包含个人信息</p>
           </div>
           <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600">
             <X className="h-4 w-4" />
@@ -87,6 +91,7 @@ export function PublishModal({
           </div>
         </div>
 
+        {error && <p role="alert" className="mt-3 text-red-700">{error}</p>}
         <div className="mt-6 flex items-center justify-end gap-2.5">
           <button
             type="button"
@@ -97,7 +102,7 @@ export function PublishModal({
           </button>
           <button
             type="button"
-            disabled={!title.trim()}
+            disabled={busy || !title.trim()}
             onClick={() =>
               onConfirm({
                 title: title.trim(),
@@ -108,7 +113,7 @@ export function PublishModal({
             className="inline-flex items-center gap-1.5 rounded-xl bg-[#17181C] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
           >
             <Check className="h-3.5 w-3.5" />
-            确认发布
+            {busy ? '正在发布…' : '确认发布'}
           </button>
         </div>
       </div>
@@ -141,7 +146,7 @@ export function CardDataModal({ open, cardTitle, dbState, onClose }: DataModalPr
         </div>
 
         <p className="mt-1 text-[11px] text-slate-400">
-          卡片里产生的排行榜和投票都会自动存到这里（本地演示存浏览器，接入 rdfz.ai 后自动共享全班数据）
+          显示当前卡片已提交的分数和投票。
         </p>
 
         <div className="mt-4">
