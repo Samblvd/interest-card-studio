@@ -14,10 +14,11 @@ export interface Session {
 export interface CardVersion {
   id: string;
   parentId?: string;
+  versionNumber?: number;
   title: string;
   summary: string;
   nextSteps?: string[];
-  html: string;
+  html?: string;
   prompt: string;
   createdAt?: number;
   starred?: boolean;

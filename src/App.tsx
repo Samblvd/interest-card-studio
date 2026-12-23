@@ -34,6 +34,7 @@ import {
   apiBase,
   fetchCardDb,
   fetchWorkspace,
+  fetchWorkspaceVersion,
   reportWorkspaceError,
   request,
   saveWorkspace,
@@ -41,7 +42,19 @@ import {
 } from './lib/platform-adapter';
 import { generate, TrialFailedError } from './lib/ai-service';
 import { buildStandaloneHtmlFile } from './lib/card-sdk';
-import { appendVersion, current, isValidProjectList, loadProjects, newProject, toggleStarVersion } from './lib/projects';
+import {
+  appendVersion,
+  compactProjects,
+  HISTORY_LIMIT,
+  current,
+  isValidProjectList,
+  loadProjects,
+  newProject,
+  retainRecent,
+  versionCount,
+  versionIds,
+  toggleStarVersion,
+} from './lib/projects';
 import type {
   CardDatabaseState,
   CardProject,
@@ -177,6 +190,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   const [error, setError] = useState('');
   const [trialFixContext, setTrialFixContext] = useState<{ detail: string; failedHtml: string; idea: string } | null>(null);
   const [runtimeError, setRuntimeError] = useState('');
+  const [loadingVersionId, setLoadingVersionId] = useState('');
 
   const [nonce, setNonce] = useState(0);
   const [phone, setPhone] = useState(false);
@@ -193,12 +207,21 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   const generation = useRef<AbortController | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const history = useRef<HTMLDivElement>(null);
-  const hydratedRef = useRef(false);
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const projectsRef = useRef(projects);
+  const sync = useRef({
+    base: saved.pendingBase ?? 0,
+    confirmed: new Set<string>(),
+    pending: saved.pendingBase !== undefined,
+    ready: false,
+    writing: false,
+    signal: undefined as AbortSignal | undefined,
+  });
+  const [syncError, setSyncError] = useState('');
+  const [conflict, setConflict] = useState(false);
 
   const project = projects[0];
   const version = current(project);
-  const number = (id?: string) => project.versions.findIndex((v) => v.id === id) + 1;
+  const number = (id?: string) => project.versions.find((v) => v.id === id)?.versionNumber ?? 0;
   const dbId = project.publishedGalleryId || project.id;
   const name = session.name || '本地玩家';
   const isOlderVersion = Boolean(version && project.versions.length > 1 && version.id !== project.versions.at(-1)?.id);
@@ -209,59 +232,153 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   }, [feedbackByCard, project.publishedGalleryId]);
   const unresolvedFeedbackCount = projectFeedback.filter((f) => !f.resolved).length;
 
-  // 1. 启动时从服务端恢复云端工作台与收到的同学建议
+  function cacheProjects() {
+    if (saved.blocked) return;
+    const state = sync.current;
+    try {
+      const [first, ...rest] = compactProjects(projectsRef.current, state.confirmed, true);
+      const pendingBase = state.pending || state.writing ? state.base : undefined;
+      localStorage.setItem(storageKey, JSON.stringify([{ ...first, pendingBase }, ...rest]));
+      setSaveFailed(false);
+    } catch {
+      setSaveFailed(true);
+    }
+  }
+
+  // One write at a time. Changes made during a save share the next snapshot.
+  async function flushWorkspace() {
+    const state = sync.current;
+    if (!state.ready || state.writing || state.signal?.aborted) return;
+    state.writing = true;
+    setSyncState('saving');
+    try {
+      while (state.pending) {
+        state.pending = false;
+        const snapshot = projectsRef.current;
+        const result = await saveWorkspace(compactProjects(snapshot, state.confirmed), state.base, state.signal);
+        if (state.signal?.aborted) return;
+        if (!result.ok || !result.updatedAt) throw Error('云端未确认保存，请重试。');
+        state.base = result.updatedAt;
+        state.confirmed = versionIds(snapshot);
+      }
+      setSyncState('saved');
+    } catch (err) {
+      state.pending = true;
+      if (!state.signal?.aborted) {
+        setConflict(err instanceof Error && 'status' in err && err.status === 409);
+        setSyncError(reason(err));
+        setSyncState('offline');
+      }
+    } finally {
+      state.writing = false;
+      if (!state.signal?.aborted) cacheProjects();
+    }
+  }
+
+  function updateProjects(next: CardProject[], save = false) {
+    projectsRef.current = next;
+    setProjects(next);
+    if (save) {
+      sync.current.pending = true;
+      cacheProjects();
+      void flushWorkspace();
+    }
+  }
+
+  async function restoreWorkspace(signal?: AbortSignal, useRemote = false) {
+    const state = sync.current;
+    const initial = projectsRef.current;
+    state.ready = false;
+    setSyncState('loading');
+    try {
+      const res = await fetchWorkspace(signal);
+      if (signal?.aborted) return;
+      if (!isValidProjectList(res.projects)) throw Error('暂时无法读取云端作品。');
+      setFeedbackByCard(res.feedbackByCard || {});
+      state.confirmed = versionIds(res.projects);
+      const local = projectsRef.current;
+      const remote = res.projects;
+      const sameSelection = remote.length === local.length && remote.every((p, i) =>
+        p.id === local[i].id && p.activeVersionId === local[i].activeVersionId &&
+        p.publishedGalleryId === local[i].publishedGalleryId &&
+        p.versions.length === local[i].versions.length &&
+        p.versions.every((v, j) => v.id === local[i].versions[j].id && !!v.starred === !!local[i].versions[j].starred),
+      );
+      if (sameSelection || (useRemote && local === initial && remote.length)) state.pending = false;
+      state.ready = true;
+      if (state.pending || (!remote.length && local.some((p) => p.versions.length))) {
+        state.pending = true;
+        const changed = state.base !== (res.updatedAt || 0);
+        if (!changed) {
+          setConflict(false);
+          setSyncError('');
+          void flushWorkspace();
+          return;
+        }
+        setConflict(true);
+        setSyncError('云端和本机都有修改。请先下载本机作品备份。');
+        setSyncState('offline');
+        return;
+      }
+      setConflict(false);
+      state.base = res.updatedAt || 0;
+      if (remote.length) {
+        const drafts = new Map(local.map((p) => [p.id, p.draft]));
+        const restored = remote.map((p) => ({ ...p, draft: drafts.get(p.id) ?? p.draft }));
+        if (local[0].draft && !local[0].versions.length && !remote.some((p) => p.id === local[0].id)) {
+          if (restored.length < 30) restored.unshift(local[0]);
+          else restored[0].draft = local[0].draft;
+        }
+        updateProjects(restored);
+      }
+      setSyncState('saved');
+    } catch (err) {
+      if (signal?.aborted) return;
+      setSyncError(reason(err));
+      setSyncState('offline');
+    }
+  }
+
   useEffect(() => {
     const controller = new AbortController();
-    void fetchWorkspace(controller.signal)
+    sync.current.signal = controller.signal;
+    void restoreWorkspace(controller.signal);
+    return () => controller.abort();
+  }, []);
+
+  // Typing stays local. A completed version is cached immediately before its cloud request.
+  useEffect(() => {
+    const timer = setTimeout(cacheProjects, 350);
+    return () => clearTimeout(timer);
+  }, [projects]);
+
+  // 只在选中未缓存的版本时读取网页。
+  useEffect(() => {
+    if (!version || version.html) {
+      setLoadingVersionId('');
+      return;
+    }
+    const targetId = version.id;
+    const controller = new AbortController();
+    setLoadingVersionId(targetId);
+    void fetchWorkspaceVersion(targetId, controller.signal)
       .then((res) => {
         if (controller.signal.aborted) return;
-        setFeedbackByCard(res.feedbackByCard || {});
-        if (isValidProjectList(res.projects) && res.projects.length > 0) {
-          const remoteVersions = res.projects.reduce((s, p) => s + p.versions.length, 0);
-          const localVersions = saved.projects.reduce((s, p) => s + p.versions.length, 0);
-          if (remoteVersions >= localVersions) {
-            setProjects(res.projects);
-          } else {
-            // 本地有更多未同步版本时，将本地推进云端
-            void saveWorkspace(saved.projects).catch(() => {});
-          }
-        } else if (saved.projects.some((p) => p.versions.length > 0)) {
-          void saveWorkspace(saved.projects).catch(() => {});
-        }
-        hydratedRef.current = true;
-        setSyncState('saved');
+        updateProjects(
+          projectsRef.current.map((p) => ({
+            ...p,
+            versions: p.versions.map((v) => (v.id === targetId ? { ...v, html: res.html } : v)),
+          })),
+        );
       })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          hydratedRef.current = true;
-          setSyncState('offline');
-        }
+      .catch((err) => {
+        if (!controller.signal.aborted) setNotice(reason(err));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingVersionId('');
       });
     return () => controller.abort();
-  }, [saved.projects]);
-
-  // 2. 写入本地兜底 + 防抖同步到云端（防 5MB localStorage 爆仓丢稿）
-  useEffect(() => {
-    if (!saved.blocked) {
-      try {
-        localStorage.setItem(storageKey, JSON.stringify(projects));
-        setSaveFailed(false);
-      } catch {
-        setSaveFailed(true);
-      }
-    }
-    if (!hydratedRef.current) return;
-    setSyncState('saving');
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(() => {
-      void saveWorkspace(projects)
-        .then(() => setSyncState('saved'))
-        .catch(() => setSyncState('offline'));
-    }, 650);
-    return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    };
-  }, [projects, storageKey, saved.blocked]);
+  }, [version?.id, version?.html, nonce]);
 
   useEffect(() => () => generation.current?.abort(), []);
   useEffect(() => {
@@ -276,8 +393,10 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     setRuntimeError('');
   }, [version?.id, nonce]);
 
-  function patch(fields: Partial<CardProject>) {
-    setProjects(([first, ...rest]) => [{ ...first, ...fields }, ...rest]);
+  function patch(fields: Partial<CardProject>, syncCloud = false) {
+    const [first, ...rest] = projectsRef.current;
+    const changed = { ...first, ...fields };
+    updateProjects([fields.activeVersionId ? retainRecent(changed) : changed, ...rest], syncCloud);
   }
   function stop() {
     generation.current?.abort();
@@ -294,7 +413,12 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     setExpanded(false);
     setMobilePreview(false);
     setShowFeedbackPanel(false);
-    setProjects((items) => [next, ...items.filter((p) => p.id !== next.id && (p.versions.length || p.draft))]);
+    const rest = projectsRef.current.filter((p) => p.id !== next.id && (p.versions.length || p.draft));
+    if (rest.length >= 30) {
+      setNotice('最多保留 30 件作品，请继续修改已有作品。');
+      return;
+    }
+    updateProjects([next, ...rest], true);
   }
   function select(id: string) {
     if (id === version?.id) {
@@ -305,7 +429,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     setError('');
     setTrialFixContext(null);
     setRuntimeError('');
-    patch({ activeVersionId: id });
+    patch({ activeVersionId: id }, true);
     setMobilePreview(true);
   }
 
@@ -328,7 +452,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     errorContext?: string;
   }) {
     const idea = (options?.overrideIdea ?? project.draft).trim();
-    if (generation.current || galleryPending || !idea) return;
+    if (generation.current || galleryPending || !idea || syncState === 'loading') return;
     const controller = new AbortController();
     generation.current = controller;
     setError('');
@@ -341,6 +465,13 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     const baseVersion = options?.overrideBase
       ? { id: options.overrideBase.id, html: options.overrideBase.html, title: '', summary: '', prompt: '' }
       : version;
+    if (baseVersion && !baseVersion.html) {
+      setError('当前版本正在从云端加载，请稍等 1 秒再点迭代。');
+      generation.current = null;
+      setStage('');
+      setStreamProgress(null);
+      return;
+    }
 
     try {
       const next = await generate(
@@ -362,7 +493,8 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
         options?.errorContext,
       );
       if (controller.signal.aborted) return;
-      setProjects(([first, ...rest]) => [appendVersion(first, next), ...rest]);
+      const nextProjects = [appendVersion(projectsRef.current[0], next), ...projectsRef.current.slice(1)];
+      updateProjects(nextProjects, true);
       setMobilePreview(true);
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -401,7 +533,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   }
 
   function download() {
-    if (!version) return;
+    if (!version?.html) return;
     const file = new Blob([buildStandaloneHtmlFile(version.html, dbId)], { type: 'text/html;charset=utf-8' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(file);
@@ -411,7 +543,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   }
 
   async function publish(fields: Pick<GalleryCard, 'title' | 'icon' | 'description'>) {
-    if (publishing || !version) return;
+    if (publishing || !version?.html) return;
     setPublishing(true);
     setPublishError('');
     try {
@@ -421,10 +553,13 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
         html: version.html,
         versionNumber: number(version.id),
       });
-      patch({
-        publishedGalleryId: card.id,
-        publishedMeta: { title: fields.title, icon: fields.icon, description: fields.description },
-      });
+      patch(
+        {
+          publishedGalleryId: card.id,
+          publishedMeta: { title: fields.title, icon: fields.icon, description: fields.description },
+        },
+        true,
+      );
       setModal(false);
       setNotice('已发布到全班展厅，快去看看同学的作品吧！');
     } catch (err) {
@@ -472,7 +607,8 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     }
   }
 
-  const pills = useMemo(() => stageCapsules(project.versions.length), [project.versions.length]);
+  const total = versionCount(project);
+  const pills = useMemo(() => stageCapsules(total), [total]);
   const aiNextSteps = version?.nextSteps || [];
 
   const compose = (
@@ -536,7 +672,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
           {stage ||
             (version
               ? isOlderVersion
-                ? `将从第 ${number(version.id)} 版分叉改出新版（保留后续版本）`
+                ? `将从第 ${number(version.id)} 版分叉改出新版`
                 : `基于第 ${number(version.id)} 版继续迭代`
               : 'Enter 发送 · Shift + Enter 换行')}
         </span>
@@ -549,7 +685,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
           <button
             className="action primary"
             onClick={() => void runGeneration()}
-            disabled={!project.draft.trim() || galleryPending}
+            disabled={!project.draft.trim() || galleryPending || syncState === 'loading'}
           >
             {error ? '重试' : version ? '迭代新版' : '开始创作'}
             <ArrowUp />
@@ -600,7 +736,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
                     {current(p)?.title || p.draft.slice(0, 20) || '新作品'}
-                    {p.versions.length ? `（V${p.versions.length}）` : ''}
+                    {p.versions.length ? `（V${current(p)?.versionNumber}）` : ''}
                   </option>
                 ))}
               </select>
@@ -616,10 +752,10 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
         )}
         <span
           className="hidden items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs text-slate-500 sm:inline-flex"
-          title={syncState === 'saved' ? '创作历史已同步到云端' : '保存状态'}
+          title={syncState === 'saved' ? '作品已同步到云端，正在输入的草稿仅保存在本机' : '保存状态'}
         >
           {syncState === 'offline' ? <CloudOff className="h-3.5 w-3.5 text-amber-600" /> : <Cloud className="h-3.5 w-3.5 text-emerald-600" />}
-          {syncState === 'loading' ? '读取云端…' : syncState === 'saving' ? '正在同步…' : syncState === 'saved' ? '云端已保存' : '仅存本机'}
+          {syncState === 'loading' ? '读取云端…' : syncState === 'saving' ? '正在同步…' : syncState === 'saved' ? '云端已保存' : '未同步'}
         </span>
         {session.hosted && session.role === 'student' && (
           <button className="action account" onClick={login}>
@@ -628,10 +764,23 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
         )}
       </header>
 
-      {saveFailed && syncState === 'offline' && (
-        <p className="problem" role="alert">
-          本机存储空间已满且云端暂未连接，请在离开前及时点击「下载网页」备份作品。
-        </p>
+      {syncState === 'offline' && (
+        <div className="problem" role="alert">
+          {syncError} {saveFailed && '本机也未能保存，请先下载网页备份。'}
+          {conflict && sync.current.ready ? (
+            <button className="action" disabled={!!stage} onClick={() => {
+              if (window.confirm('将用云端作品替换本机尚未同步的版本。已下载需要保留的网页吗？')) {
+                void restoreWorkspace(sync.current.signal, true);
+              }
+            }}>采用云端版本</button>
+          ) : (
+            <button className="action" onClick={() => sync.current.ready
+              ? void flushWorkspace()
+              : void restoreWorkspace(sync.current.signal)}>
+              {sync.current.ready ? '重试保存' : '重新读取'}
+            </button>
+          )}
+        </div>
       )}
       {notice && (
         <div className="notice" role="status">
@@ -679,7 +828,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
           <aside className="dialogue">
             <div className="bar">
               <History />
-              <strong>迭代记录（{project.versions.length} 版）</strong>
+              <strong>累计 {total} 版 · 保留近 {HISTORY_LIMIT} 版</strong>
               {projectFeedback.length > 0 && (
                 <button
                   type="button"
@@ -729,9 +878,9 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
             )}
 
             <div className="versions" ref={history}>
-              {project.versions.map((v, i) => {
+              {project.versions.map((v) => {
                 const parentNum = v.parentId ? number(v.parentId) : 0;
-                const isFork = Boolean(v.parentId && parentNum !== i);
+                const isFork = Boolean(parentNum && parentNum + 1 !== number(v.id));
                 return (
                   <section key={v.id}>
                     <p className="bubble">{v.prompt}</p>
@@ -739,7 +888,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
                       <button className="version" aria-current={v === version} onClick={() => select(v.id)}>
                         <div className="flex items-center justify-between gap-2">
                           <b className="flex items-center gap-1.5">
-                            第 {i + 1} 版
+                            第 {v.versionNumber} 版
                             {isFork && (
                               <span className="inline-flex items-center gap-0.5 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-600">
                                 <GitBranch className="h-3 w-3" /> 从第 {parentNum} 版分叉
@@ -752,10 +901,11 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
                       </button>
                       <button
                         type="button"
-                        title={v.starred ? '取消里程碑星标' : '标记为满意里程碑'}
+                        title={v.starred ? '取消星标' : '星标不延长保留时间，长期保存请下载网页'}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setProjects(([first, ...rest]) => [toggleStarVersion(first, v.id), ...rest]);
+                          const [first, ...rest] = projectsRef.current;
+                          updateProjects([toggleStarVersion(first, v.id), ...rest], true);
                         }}
                         className={`star-btn ${v.starred ? 'starred' : ''}`}
                       >
@@ -780,9 +930,9 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
                 第 {number(version.id)} 版
                 <ChevronDown />
                 <select aria-label="选择版本" value={version.id} onChange={(e) => select(e.target.value)}>
-                  {project.versions.map((v, i) => (
+                  {project.versions.map((v) => (
                     <option key={v.id} value={v.id}>
-                      {v.starred ? '⭐ ' : ''}第 {i + 1} 版 · {v.prompt.slice(0, 28)}
+                      {v.starred ? '⭐ ' : ''}第 {v.versionNumber} 版 · {v.prompt.slice(0, 28)}
                     </option>
                   ))}
                 </select>
@@ -814,18 +964,26 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
             </div>
 
             <div className="playground relative">
-              <CardPreviewFrame
-                key={version.id}
-                html={version.html}
-                cardId={dbId}
-                deviceMode={phone ? 'phone' : 'desktop'}
-                playerName={name}
-                reloadNonce={nonce}
-                onRuntimeError={(msg) => {
-                  setRuntimeError(msg);
-                  void reportWorkspaceError('试玩运行报错：' + msg, version.prompt);
-                }}
-              />
+              {version.html ? (
+                <CardPreviewFrame
+                  key={version.id}
+                  html={version.html}
+                  cardId={dbId}
+                  deviceMode={phone ? 'phone' : 'desktop'}
+                  playerName={name}
+                  reloadNonce={nonce}
+                  onRuntimeError={(msg) => {
+                    setRuntimeError(msg);
+                    void reportWorkspaceError('试玩运行报错：' + msg, version.prompt);
+                  }}
+                />
+              ) : (
+                <div className="text-sm text-slate-400">
+                  {loadingVersionId === version.id ? `正在从云端载入第 ${number(version.id)} 版…` : (
+                    <button className="action" onClick={() => setNonce((n) => n + 1)}>重新载入此版</button>
+                  )}
+                </div>
+              )}
             </div>
 
             {runtimeError && (
@@ -865,7 +1023,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
               </button>
               <button
                 className="action"
-                disabled={!!stage}
+                disabled={!!stage || !version.html}
                 onClick={() => {
                   setModal(true);
                   setPublishError('');
@@ -874,7 +1032,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
                 <Send />
                 {project.publishedGalleryId ? '更新展厅' : '发布到展厅'}
               </button>
-              <button className="action primary" onClick={download}>
+              <button className="action primary" disabled={!version.html} onClick={download}>
                 <Download />
                 下载网页
               </button>

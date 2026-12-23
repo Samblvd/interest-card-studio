@@ -9,6 +9,9 @@ const { prompts, inspectCard, validCard } = require('./generation.cjs');
 const writeQueues = new Map();
 const activeGenerations = new Set();
 
+// Coalesced per-storageRoot classroom summary cache to avoid 30-way lock contention on NAS
+const summaryStates = new Map();
+
 function withFileLock(filePath, fn) {
   const prev = writeQueues.get(filePath) || Promise.resolve();
   const next = prev.catch(() => {}).then(fn);
@@ -42,8 +45,13 @@ async function readTextFile(filePath, fallback = '') {
 async function writeTextFileAtomic(filePath, content) {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-  await fs.writeFile(tmp, content, 'utf8');
-  await fs.rename(tmp, filePath);
+  try {
+    await fs.writeFile(tmp, content, 'utf8');
+    await fs.rename(tmp, filePath);
+  } catch (err) {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 async function writeJsonFileAtomic(filePath, data) {
@@ -149,6 +157,28 @@ function extractChunkText(chunk) {
   return '';
 }
 
+function isRetryableCongestionError(error) {
+  if (!error) return false;
+  if (error.status === 429 || error.status === 503) return true;
+  const msg = String(error.message || '') + ' ' + String(error.code || '');
+  return /429|503|busy|rate.?limit|queue.?timeout|queue.?full|overloaded/i.test(msg);
+}
+
+function sleepWithSignal(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason || Error('application_request_cancelled'));
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(timer);
+      reject(signal.reason || Error('application_request_cancelled'));
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 async function callPlatformOrEnvModel({ request, runtimeServices, systemPrompt, userPrompt }) {
   const messages = [
     { role: 'system', content: systemPrompt },
@@ -196,7 +226,6 @@ async function* streamPlatformOrEnvModel({ request, runtimeServices, systemPromp
     { role: 'user', content: userPrompt },
   ];
 
-  // 1. 优先使用平台原生 IPC 流式接口
   if (runtimeServices && typeof runtimeServices.chatCompletionStream === 'function') {
     for await (const rawChunk of runtimeServices.chatCompletionStream({
       messages,
@@ -211,14 +240,12 @@ async function* streamPlatformOrEnvModel({ request, runtimeServices, systemPromp
     return;
   }
 
-  // 2. 平台未提供流式（例如测试 mock），回退到非流式
   if (runtimeServices && typeof runtimeServices.chatCompletion === 'function') {
     const content = await callPlatformOrEnvModel({ request, runtimeServices, systemPrompt, userPrompt });
     if (content) yield content;
     return;
   }
 
-  // 3. 本地开发流式调用 OpenAI 兼容接口
   if (process.env.RDFZ_APPLICATION_TOKEN) throw Error('application_capability_denied');
   const { apiKey, baseUrl, model } = getLocalModelConfig();
 
@@ -268,13 +295,13 @@ async function* streamPlatformOrEnvModel({ request, runtimeServices, systemPromp
 
 function mapModelError(error) {
   if (/capability_denied|model_access|forbidden/i.test(String(error?.message)) || error?.status === 503) {
-    return { status: 503, error: '模型服务未开启或暂不可用，请联系老师。' };
+    return { status: 503, error: '模型服务暂时繁忙或未开启，请稍等几秒再试。' };
   }
-  if (error?.status === 429) {
-    return { status: 429, error: '同时创作的人较多，请稍后再试。' };
+  if (error?.status === 429 || /busy|rate.?limit|queue/i.test(String(error?.message))) {
+    return { status: 429, error: '同时创作的同学较多，请等 3 秒后再点重试。' };
   }
   if (/timeout|timed out/i.test(String(error?.name) + String(error?.message))) {
-    return { status: 504, error: '生成超时，请尝试更小的改动。' };
+    return { status: 504, error: '生成超时，请尝试把这次改动拆小一点再试。' };
   }
   return { status: 502, error: 'AI 暂时没有完成创作，请稍后重试。' };
 }
@@ -304,84 +331,178 @@ function extractStreamingProgress(buffer) {
   return { stage, chars: buffer.length, summaryPreview: rawPreview };
 }
 
-// --- Classroom summary & student workspace helpers ---
+// --- Coalesced Classroom Summary (zero lock contention on 30-student bursts) ---
+
+function getSummaryState(storageRoot) {
+  let st = summaryStates.get(storageRoot);
+  if (!st) {
+    st = { map: null, loaded: false, dirty: false, timer: null, loadingPromise: null };
+    summaryStates.set(storageRoot, st);
+  }
+  return st;
+}
+
+async function ensureSummaryLoaded(storageRoot) {
+  const st = getSummaryState(storageRoot);
+  if (st.loaded) return st;
+  if (!st.loadingPromise) {
+    const summaryFile = path.join(storageRoot, 'classroom-summary.json');
+    st.loadingPromise = readJsonFile(summaryFile, {})
+      .then((data) => {
+        st.map = data && typeof data === 'object' ? data : {};
+        st.loaded = true;
+        return st;
+      })
+      .finally(() => {
+        st.loadingPromise = null;
+      });
+  }
+  return st.loadingPromise;
+}
+
+async function flushClassroomSummary(storageRoot) {
+  const st = getSummaryState(storageRoot);
+  if (st.timer) {
+    clearTimeout(st.timer);
+    st.timer = null;
+  }
+  if (!st.dirty || !st.map) return;
+  st.dirty = false;
+  const snapshot = { ...st.map };
+  const summaryFile = path.join(storageRoot, 'classroom-summary.json');
+  await withFileLock(summaryFile, async () => {
+    await writeJsonFileAtomic(summaryFile, snapshot);
+  }).catch(() => {
+    st.dirty = true;
+  });
+}
 
 async function updateClassroomSummary(storageRoot, actor, updater) {
   if (!storageRoot || actor.role === 'teacher') return;
   const studentKey = safeId(actor.id || 'local_player');
-  const summaryFile = path.join(storageRoot, 'classroom-summary.json');
-  await withFileLock(summaryFile, async () => {
-    const map = await readJsonFile(summaryFile, {});
-    const prev = map[studentKey] || {
-      studentId: studentKey,
-      studentName: actor.name || '本地玩家',
-      className: actor.className || '科学营',
-      projectCount: 0,
-      currentTitle: '',
-      currentVersionCount: 0,
-      totalVersions: 0,
-      totalGenerations: 0,
-      consecutiveErrors: 0,
-      lastPrompt: '',
-      lastError: '',
-      lastStatus: 'idle',
-      lastActiveAt: Date.now(),
-      publishedCount: 0,
-      publishedCardIds: [],
-    };
-    const next = updater({
-      ...prev,
-      studentName: actor.name || prev.studentName || '同学',
-      className: actor.className || prev.className || '科学营',
-    });
-    map[studentKey] = { ...next, lastActiveAt: Date.now() };
-    await writeJsonFileAtomic(summaryFile, map);
+  const st = await ensureSummaryLoaded(storageRoot);
+  const prev = st.map[studentKey] || {
+    studentId: studentKey,
+    studentName: actor.name || '本地玩家',
+    className: actor.className || '科学营',
+    projectCount: 0,
+    currentTitle: '',
+    currentVersionCount: 0,
+    totalVersions: 0,
+    totalGenerations: 0,
+    consecutiveErrors: 0,
+    lastPrompt: '',
+    lastError: '',
+    lastStatus: 'idle',
+    lastActiveAt: Date.now(),
+    publishedCount: 0,
+    publishedCardIds: [],
+  };
+  const next = updater({
+    ...prev,
+    studentName: actor.name || prev.studentName || '同学',
+    className: actor.className || prev.className || '科学营',
   });
+  st.map[studentKey] = { ...next, lastActiveAt: Date.now() };
+  st.dirty = true;
+  if (!st.timer) {
+    st.timer = setTimeout(() => {
+      st.timer = null;
+      void flushClassroomSummary(storageRoot);
+    }, 800);
+    st.timer.unref?.();
+  }
 }
 
-function sanitizeProjects(rawProjects) {
-  if (!Array.isArray(rawProjects)) return null;
-  const projects = [];
-  for (const p of rawProjects.slice(0, 20)) {
-    if (!p || typeof p.id !== 'string' || !p.id) continue;
-    const versions = [];
-    if (Array.isArray(p.versions)) {
-      for (const v of p.versions.slice(-60)) {
-        if (
-          !v ||
-          typeof v.id !== 'string' ||
-          typeof v.html !== 'string' ||
-          typeof v.title !== 'string' ||
-          typeof v.prompt !== 'string' ||
-          typeof v.summary !== 'string' ||
-          v.html.length > 300000
-        ) {
-          continue;
+async function readClassroomSummaryMap(storageRoot) {
+  const st = await ensureSummaryLoaded(storageRoot);
+  if (st.dirty) await flushClassroomSummary(storageRoot);
+  return st.map || {};
+}
+
+// --- Split Student Workspace Storage (meta.json + versions/<versionId>.html) ---
+
+function studentDir(storageRoot, studentKey) {
+  return path.join(storageRoot, 'students', safeId(studentKey));
+}
+
+function studentMetaPath(storageRoot, studentKey) {
+  return path.join(studentDir(storageRoot, studentKey), 'meta.json');
+}
+
+function studentLegacyPath(storageRoot, studentKey) {
+  return path.join(storageRoot, 'students', `${safeId(studentKey)}.json`);
+}
+
+function studentVersionHtmlPath(storageRoot, studentKey, versionId) {
+  return path.join(studentDir(storageRoot, studentKey), 'versions', `${safeId(versionId)}.html`);
+}
+
+function sanitizeVersionMeta(v) {
+  if (
+    !v ||
+    typeof v.id !== 'string' ||
+    !v.id ||
+    typeof v.title !== 'string' ||
+    typeof v.prompt !== 'string' ||
+    typeof v.summary !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    id: safeId(v.id),
+    ...(typeof v.parentId === 'string' && v.parentId ? { parentId: safeId(v.parentId) } : {}),
+    title: v.title.slice(0, 60),
+    summary: v.summary.slice(0, 240),
+    ...(Array.isArray(v.nextSteps)
+      ? {
+          nextSteps: v.nextSteps
+            .filter((s) => typeof s === 'string' && s.trim())
+            .slice(0, 3)
+            .map((s) => s.trim().slice(0, 36)),
         }
-        versions.push({
-          id: v.id.slice(0, 64),
-          ...(typeof v.parentId === 'string' && v.parentId ? { parentId: v.parentId.slice(0, 64) } : {}),
-          title: v.title.slice(0, 60),
-          summary: v.summary.slice(0, 240),
-          ...(Array.isArray(v.nextSteps)
-            ? {
-                nextSteps: v.nextSteps
-                  .filter((s) => typeof s === 'string' && s.trim())
-                  .slice(0, 3)
-                  .map((s) => s.trim().slice(0, 36)),
-              }
-            : {}),
-          html: v.html,
-          prompt: v.prompt.slice(0, 6000),
-          ...(typeof v.createdAt === 'number' ? { createdAt: v.createdAt } : {}),
-          ...(v.starred ? { starred: true } : {}),
-        });
+      : {}),
+    prompt: v.prompt.slice(0, 6000),
+    ...(typeof v.createdAt === 'number' ? { createdAt: v.createdAt } : {}),
+    ...(v.starred ? { starred: true } : {}),
+  };
+}
+
+const HISTORY_LIMIT = 5;
+
+function recentProject(p) {
+  const start = p.versions.length - HISTORY_LIMIT;
+  const versions = p.versions.flatMap((v, i) =>
+    i < start && v?.id !== p.activeVersionId ? [] : [{ ...v, versionNumber: v?.versionNumber ?? i + 1 }],
+  );
+  const ids = new Set(versions.map((v) => v.id));
+  for (const v of versions) {
+    if (v.parentId && !ids.has(v.parentId)) delete v.parentId;
+  }
+  return { ...p, versions };
+}
+
+function sanitizeProjectsMetaAndExtractHtml(rawProjects) {
+  if (!Array.isArray(rawProjects) || !rawProjects.length || rawProjects.length > 30) return null;
+  const projects = [];
+  const extractedHtml = new Map();
+  const seen = new Set();
+  for (const p of rawProjects) {
+    if (!p?.id || safeId(p.id) !== p.id || !Array.isArray(p.versions) || projects.some((item) => item.id === p.id)) return null;
+    const activeVersionId = p.activeVersionId ?? p.versions.at(-1)?.id;
+    const versions = [];
+    for (const v of recentProject({ ...p, activeVersionId }).versions) {
+      const meta = sanitizeVersionMeta(v);
+      if (!meta || meta.id !== v.id || seen.has(v.id)) return null;
+      if (!Number.isSafeInteger(v.versionNumber) || v.versionNumber <= (versions.at(-1)?.versionNumber ?? 0)) return null;
+      seen.add(v.id);
+      if (v.html !== undefined) {
+        if (typeof v.html !== 'string' || !v.html.trim() || v.html.length > 300000) return null;
+        extractedHtml.set(meta.id, v.html);
       }
+      versions.push({ ...meta, versionNumber: v.versionNumber });
     }
-    const activeVersionId =
-      typeof p.activeVersionId === 'string' && versions.some((v) => v.id === p.activeVersionId)
-        ? p.activeVersionId
-        : versions[versions.length - 1]?.id;
+    if (versions.length && !versions.some((v) => v.id === activeVersionId)) return null;
     const publishedMeta =
       p.publishedMeta && typeof p.publishedMeta === 'object'
         ? {
@@ -391,7 +512,7 @@ function sanitizeProjects(rawProjects) {
           }
         : undefined;
     projects.push({
-      id: p.id.slice(0, 64),
+      id: safeId(p.id),
       draft: typeof p.draft === 'string' ? p.draft.slice(0, 6000) : '',
       versions,
       ...(activeVersionId ? { activeVersionId } : {}),
@@ -401,7 +522,73 @@ function sanitizeProjects(rawProjects) {
       ...(publishedMeta ? { publishedMeta } : {}),
     });
   }
-  return projects;
+  return { projects, extractedHtml };
+}
+
+async function readStudentRecord(storageRoot, studentKey) {
+  const split = await readJsonFile(studentMetaPath(storageRoot, studentKey), null);
+  if (split && Array.isArray(split.projects)) return { record: split, legacyHtmlMap: null };
+
+  const legacy = await readJsonFile(studentLegacyPath(storageRoot, studentKey), null);
+  if (!legacy || !Array.isArray(legacy.projects)) return { record: null, legacyHtmlMap: null };
+
+  const legacyHtmlMap = new Map();
+  const projects = legacy.projects.map((p) => ({
+    ...p,
+    versions: Array.isArray(p.versions)
+      ? p.versions.map((v) => {
+          if (typeof v.html === 'string' && v.html) legacyHtmlMap.set(safeId(v.id), v.html);
+          const { html: _drop, ...rest } = v;
+          return rest;
+        })
+      : [],
+  }));
+  return { record: { ...legacy, projects }, legacyHtmlMap };
+}
+
+async function readStudentVersionHtml(storageRoot, studentKey, versionId, legacyHtmlMap = null) {
+  const safeVid = safeId(versionId);
+  if (legacyHtmlMap && legacyHtmlMap.has(safeVid)) return legacyHtmlMap.get(safeVid);
+  const direct = await readTextFile(studentVersionHtmlPath(storageRoot, studentKey, safeVid), '');
+  if (direct) return direct;
+  // Fallback to legacy single-file record if not migrated yet
+  const legacy = await readJsonFile(studentLegacyPath(storageRoot, studentKey), null);
+  if (legacy && Array.isArray(legacy.projects)) {
+    for (const p of legacy.projects) {
+      const found = (p.versions || []).find((v) => safeId(v?.id) === safeVid);
+      if (found && typeof found.html === 'string') return found.html;
+    }
+  }
+  return '';
+}
+
+async function readRetainedHtml(storageRoot, studentKey, id) {
+  const { record, legacyHtmlMap } = await readStudentRecord(storageRoot, studentKey);
+  if (!record?.projects.some((p) => recentProject(p).versions.some((v) => v.id === id))) return '';
+  return readStudentVersionHtml(storageRoot, studentKey, id, legacyHtmlMap);
+}
+
+async function hydrateActiveVersionHtmls(storageRoot, studentKey, projects, legacyHtmlMap = null) {
+  projects = projects.map(recentProject);
+  const ids = new Set();
+  // Hydrate the active version of the top 3 projects so initial workspace loads in 1 round-trip
+  for (const p of projects.slice(0, 3)) {
+    const activeId = p.activeVersionId || p.versions.at(-1)?.id;
+    if (activeId) ids.add(activeId);
+  }
+  const htmlMap = Object.create(null);
+  await Promise.all(
+    [...ids].map(async (vid) => {
+      const h = await readStudentVersionHtml(storageRoot, studentKey, vid, legacyHtmlMap);
+      if (h) htmlMap[vid] = h;
+    }),
+  );
+  // Also attach html inline on those active versions for seamless frontend & legacy-test compatibility
+  const hydratedProjects = projects.map((p) => ({
+    ...p,
+    versions: p.versions.map((v) => (htmlMap[v.id] ? { ...v, html: htmlMap[v.id] } : v)),
+  }));
+  return { projects: hydratedProjects, htmlMap };
 }
 
 // --- Split Gallery helpers (with seamless legacy gallery.json migration) ---
@@ -514,12 +701,12 @@ async function handleApplicationApi(input) {
       return json({ error: '请在课件内操作。' }, 403);
     }
 
-    // 2. 学生工作台云端持久化 & 我的作品收到的同学建议
+    // 2. 学生工作台分文件云端持久化（meta.json + versions/<vid>.html，只保留近期版本及当前选择）
     if (subPath === '/api/workspace' && method === 'GET') {
       if (!storageRoot) return json({ projects: [], feedbackByCard: {} });
-      const studentFile = path.join(storageRoot, 'students', `${safeId(viewerKey)}.json`);
-      const record = await readJsonFile(studentFile, null);
-      const projects = Array.isArray(record?.projects) ? record.projects : [];
+      const { record, legacyHtmlMap } = await readStudentRecord(storageRoot, viewerKey);
+      const rawProjects = Array.isArray(record?.projects) ? record.projects : [];
+      const { projects } = await hydrateActiveVersionHtmls(storageRoot, viewerKey, rawProjects, legacyHtmlMap);
 
       const feedbackByCard = {};
       const cardIds = new Set();
@@ -544,44 +731,98 @@ async function handleApplicationApi(input) {
       });
     }
 
+    // 按需读取单个历史版本的 HTML
+    const workspaceVersionMatch = subPath.match(/^\/api\/workspace\/version\/([^/]+)$/);
+    if (workspaceVersionMatch && method === 'GET') {
+      if (!storageRoot) return json({ error: '未就绪' }, 400);
+      const vid = safeId(workspaceVersionMatch[1]);
+      const htmlStr = await readRetainedHtml(storageRoot, viewerKey, vid);
+      if (!htmlStr) return json({ error: '未找到该版本的网页内容' }, 404);
+      return json({ id: vid, html: htmlStr });
+    }
+
+    // 按学生串行提交。目录是提交点，新网页写入失败时旧目录和旧网页仍可用。
     if (subPath === '/api/workspace' && method === 'POST') {
       if (!storageRoot) return json({ ok: false }, 400);
-      const body = await readJsonBody(request, 6 * 1024 * 1024);
-      const projects = sanitizeProjects(body.projects);
-      if (!projects) return json({ error: '作品数据格式不正确' }, 400);
+      const body = await readJsonBody(request, 3.5 * 1024 * 1024);
+      const parsed = sanitizeProjectsMetaAndExtractHtml(body.projects);
+      if (!parsed) return json({ error: '作品数据格式不正确' }, 400);
 
+      const { projects, extractedHtml } = parsed;
       const studentKey = safeId(viewerKey);
-      const studentFile = path.join(storageRoot, 'students', `${studentKey}.json`);
-      const updatedAt = Date.now();
-      await withFileLock(studentFile, async () => {
-        await writeJsonFileAtomic(studentFile, {
-          studentId: studentKey,
-          studentName: actor.name || '本地玩家',
-          className: actor.className || '科学营',
-          updatedAt,
-          projects,
-        });
+      const metaFile = studentMetaPath(storageRoot, studentKey);
+      return await withFileLock(metaFile, async () => {
+        const { record } = await readStudentRecord(storageRoot, studentKey);
+        const previous = record?.projects || [];
+        const last = record?.updatedAt || 0;
+        if ((body.baseUpdatedAt ?? 0) !== last) {
+          // A lost response may have followed a successful commit.
+          if (JSON.stringify(previous) === JSON.stringify(projects)) return json({ ok: true, updatedAt: last });
+          return json({ error: '云端作品已更新。请先下载本机作品备份。' }, 409);
+        }
+        const oldIds = new Set(previous.flatMap((p) => p.versions.map((v) => v.id)));
+        const keep = new Set(projects.flatMap((p) => p.versions.map((v) => v.id)));
+        for (const old of previous) {
+          if (!old.versions.length) continue;
+          const next = projects.find((p) => p.id === old.id);
+          const count = old.versions.at(-1).versionNumber ?? old.versions.length;
+          if (!next || (next.versions.at(-1)?.versionNumber ?? 0) < count) {
+            return json({ error: '保存内容缺少已有作品或版本，请先下载备份。' }, 409);
+          }
+        }
+        const additions = [...keep].filter((id) => !oldIds.has(id));
+        if (additions.some((id) => !extractedHtml.has(id))) {
+          return json({ error: '新版本缺少网页，已保留上一次保存的作品。' }, 400);
+        }
+
+        const updatedAt = Math.max(Date.now(), last + 1);
+        const written = [];
+        const discard = async (id) => {
+          try {
+            await fs.rm(studentVersionHtmlPath(storageRoot, studentKey, id), { force: true });
+          } catch {
+            console.warn('工作台旧版网页清理失败');
+          }
+        };
+        try {
+          for (const id of additions) {
+            await writeTextFileAtomic(studentVersionHtmlPath(storageRoot, studentKey, id), extractedHtml.get(id));
+            written.push(id);
+          }
+          await writeJsonFileAtomic(metaFile, {
+            studentId: studentKey,
+            studentName: actor.name || '本地玩家',
+            className: actor.className || '科学营',
+            updatedAt,
+            projects,
+          });
+        } catch (error) {
+          await Promise.all(written.map(discard));
+          throw error;
+        }
+        // Only reclaim pages referenced by the previous directory. Gallery snapshots are independent.
+        await Promise.all([...oldIds].filter((id) => !keep.has(id)).map(discard));
+
+        const active = projects[0];
+        const activeVer = active?.versions?.find((v) => v.id === active.activeVersionId) || active?.versions?.at(-1);
+        const totalVersions = projects.reduce((sum, p) => sum + (p.versions.at(-1)?.versionNumber ?? 0), 0);
+        const publishedCardIds = [...new Set(projects.map((p) => p.publishedGalleryId).filter(Boolean))];
+
+        await updateClassroomSummary(storageRoot, actor, (prev) => ({
+          ...prev,
+          projectCount: projects.filter((p) => p.versions.length > 0 || p.draft.trim()).length,
+          currentTitle: activeVer?.title || active?.draft?.slice(0, 24) || prev.currentTitle,
+          currentVersionCount: active?.versions.at(-1)?.versionNumber || 0,
+          totalVersions,
+          publishedCount: publishedCardIds.length,
+          publishedCardIds,
+          ...(totalVersions > prev.totalVersions
+            ? { consecutiveErrors: 0, lastError: '', lastStatus: 'idle' }
+            : {}),
+        }));
+
+        return json({ ok: true, updatedAt });
       });
-
-      const active = projects[0];
-      const activeVer = active?.versions?.find((v) => v.id === active.activeVersionId) || active?.versions?.at(-1);
-      const totalVersions = projects.reduce((sum, p) => sum + p.versions.length, 0);
-      const publishedCardIds = [...new Set(projects.map((p) => p.publishedGalleryId).filter(Boolean))];
-
-      await updateClassroomSummary(storageRoot, actor, (prev) => ({
-        ...prev,
-        projectCount: projects.filter((p) => p.versions.length > 0 || p.draft.trim()).length,
-        currentTitle: activeVer?.title || active?.draft?.slice(0, 24) || prev.currentTitle,
-        currentVersionCount: active?.versions?.length || 0,
-        totalVersions,
-        publishedCount: publishedCardIds.length,
-        publishedCardIds,
-        ...(totalVersions > prev.totalVersions
-          ? { consecutiveErrors: 0, lastError: '', lastStatus: prev.lastStatus === 'published' ? 'published' : 'idle' }
-          : {}),
-      }));
-
-      return json({ ok: true, updatedAt });
     }
 
     if (subPath === '/api/workspace/error' && method === 'POST') {
@@ -601,7 +842,7 @@ async function handleApplicationApi(input) {
       return json({ ok: true });
     }
 
-    // 3. AI 生成与连续迭代（同时支持 JSON 与 SSE 流式响应）
+    // 3. AI 生成与连续迭代（SSE 流式 + 瞬时拥堵自动退避重试 + 每人单飞保护）
     if (subPath === '/api/ai/generate' && method === 'POST') {
       const body = await readJsonBody(request, 2 * 1024 * 1024);
       const inputPrompts = prompts(body);
@@ -619,50 +860,50 @@ async function handleApplicationApi(input) {
       if (!wantsStream) {
         activeGenerations.add(inflightKey);
         try {
-          await updateClassroomSummary(storageRoot, actor, (prev) => ({
+          void updateClassroomSummary(storageRoot, actor, (prev) => ({
             ...prev,
             lastPrompt: ideaPreview,
             lastStatus: 'generating',
             totalGenerations: (prev.totalGenerations || 0) + 1,
-          })).catch(() => {});
+          }));
 
           const content = await callPlatformOrEnvModel({ request, runtimeServices, ...inputPrompts });
           const inspected = inspectCard(content);
           if (!inspected.ok) {
             const msg = mapInspectFailure(inspected.reason);
-            await updateClassroomSummary(storageRoot, actor, (prev) => ({
+            void updateClassroomSummary(storageRoot, actor, (prev) => ({
               ...prev,
               lastError: msg,
               lastStatus: 'error',
               consecutiveErrors: (prev.consecutiveErrors || 0) + 1,
-            })).catch(() => {});
+            }));
             return json({ error: msg, reason: inspected.reason }, 422);
           }
 
-          await updateClassroomSummary(storageRoot, actor, (prev) => ({
+          void updateClassroomSummary(storageRoot, actor, (prev) => ({
             ...prev,
             currentTitle: inspected.card.title,
             lastError: '',
             lastStatus: 'idle',
             consecutiveErrors: 0,
-          })).catch(() => {});
+          }));
 
           return json(inspected.card);
         } catch (error) {
           const mapped = mapModelError(error);
-          await updateClassroomSummary(storageRoot, actor, (prev) => ({
+          void updateClassroomSummary(storageRoot, actor, (prev) => ({
             ...prev,
             lastError: mapped.error,
             lastStatus: 'error',
             consecutiveErrors: (prev.consecutiveErrors || 0) + 1,
-          })).catch(() => {});
+          }));
           return json({ error: mapped.error }, mapped.status);
         } finally {
           activeGenerations.delete(inflightKey);
         }
       }
 
-      // SSE 流式路径
+      // SSE 流式路径（内置 1 次随机抖动拥堵重试，防止 30 人高峰期惊群）
       activeGenerations.add(inflightKey);
       const encoder = new TextEncoder();
       const stream = new ReadableStream({
@@ -686,35 +927,56 @@ async function handleApplicationApi(input) {
           }, 8000);
 
           try {
-            await updateClassroomSummary(storageRoot, actor, (prev) => ({
+            void updateClassroomSummary(storageRoot, actor, (prev) => ({
               ...prev,
               lastPrompt: ideaPreview,
               lastStatus: 'generating',
               totalGenerations: (prev.totalGenerations || 0) + 1,
-            })).catch(() => {});
+            }));
 
             sendEvent('progress', { stage: 'thinking', chars: 0, summaryPreview: '' });
 
             let fullText = '';
             let lastEmit = 0;
             let lastStage = 'thinking';
+            const startedAt = Date.now();
 
-            for await (const chunk of streamPlatformOrEnvModel({ request, runtimeServices, ...inputPrompts })) {
-              fullText += chunk;
-              const now = Date.now();
-              const prog = extractStreamingProgress(fullText);
-              if (prog.stage !== lastStage || now - lastEmit >= 180) {
-                lastStage = prog.stage;
-                lastEmit = now;
-                sendEvent('progress', prog);
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+              try {
+                for await (const chunk of streamPlatformOrEnvModel({ request, runtimeServices, ...inputPrompts })) {
+                  fullText += chunk;
+                  const now = Date.now();
+                  const prog = extractStreamingProgress(fullText);
+                  if (prog.stage !== lastStage || now - lastEmit >= 180) {
+                    lastStage = prog.stage;
+                    lastEmit = now;
+                    sendEvent('progress', prog);
+                  }
+                }
+                break;
+              } catch (err) {
+                const canRetry =
+                  attempt === 0 &&
+                  fullText.length === 0 &&
+                  !request.signal?.aborted &&
+                  Date.now() - startedAt < 45_000 &&
+                  isRetryableCongestionError(err);
+                if (!canRetry) throw err;
+                const backoffMs = 1500 + Math.floor(Math.random() * 2000);
+                sendEvent('progress', {
+                  stage: 'thinking',
+                  chars: 0,
+                  summaryPreview: '当前同时创作的同学较多，正在自动重新排队…',
+                });
+                await sleepWithSignal(backoffMs, request.signal);
               }
             }
 
             if (request.signal?.aborted) {
-              await updateClassroomSummary(storageRoot, actor, (prev) => ({
+              void updateClassroomSummary(storageRoot, actor, (prev) => ({
                 ...prev,
                 lastStatus: 'idle',
-              })).catch(() => {});
+              }));
               return;
             }
 
@@ -722,39 +984,39 @@ async function handleApplicationApi(input) {
             const inspected = inspectCard(fullText);
             if (!inspected.ok) {
               const msg = mapInspectFailure(inspected.reason);
-              await updateClassroomSummary(storageRoot, actor, (prev) => ({
+              void updateClassroomSummary(storageRoot, actor, (prev) => ({
                 ...prev,
                 lastError: msg,
                 lastStatus: 'error',
                 consecutiveErrors: (prev.consecutiveErrors || 0) + 1,
-              })).catch(() => {});
+              }));
               sendEvent('error', { error: msg, reason: inspected.reason, status: 422 });
               return;
             }
 
-            await updateClassroomSummary(storageRoot, actor, (prev) => ({
+            void updateClassroomSummary(storageRoot, actor, (prev) => ({
               ...prev,
               currentTitle: inspected.card.title,
               lastError: '',
               lastStatus: 'idle',
               consecutiveErrors: 0,
-            })).catch(() => {});
+            }));
 
             sendEvent('done', inspected.card);
           } catch (error) {
             if (request.signal?.aborted || /cancelled|abort/i.test(String(error?.message))) {
-              await updateClassroomSummary(storageRoot, actor, (prev) => ({
+              void updateClassroomSummary(storageRoot, actor, (prev) => ({
                 ...prev,
                 lastStatus: 'idle',
-              })).catch(() => {});
+              }));
             } else {
               const mapped = mapModelError(error);
-              await updateClassroomSummary(storageRoot, actor, (prev) => ({
+              void updateClassroomSummary(storageRoot, actor, (prev) => ({
                 ...prev,
                 lastError: mapped.error,
                 lastStatus: 'error',
                 consecutiveErrors: (prev.consecutiveErrors || 0) + 1,
-              })).catch(() => {});
+              }));
               sendEvent('error', { error: mapped.error, status: mapped.status });
             }
           } finally {
@@ -829,7 +1091,7 @@ async function handleApplicationApi(input) {
         return { savedMeta: meta, updatedIndex: next };
       });
 
-      await updateClassroomSummary(storageRoot, actor, (prev) => {
+      void updateClassroomSummary(storageRoot, actor, (prev) => {
         const ids = [...new Set([cardId, ...(prev.publishedCardIds || [])])];
         return {
           ...prev,
@@ -838,7 +1100,7 @@ async function handleApplicationApi(input) {
           publishedCardIds: ids,
           lastStatus: 'published',
         };
-      }).catch(() => {});
+      });
 
       return json({
         card: { ...toPublicGalleryCard(savedMeta, viewerKey), html: htmlStr },
@@ -1019,12 +1281,16 @@ async function handleApplicationApi(input) {
         return json({ error: '仅教师后台可访问此接口。' }, 403);
       }
       if (!storageRoot) {
-        return json({ students: [], gallery: [], summary: { totalStudents: 0, activeCount: 0, publishedCount: 0, stuckCount: 0, totalVersions: 0 } });
+        return json({
+          students: [],
+          gallery: [],
+          summary: { totalStudents: 0, activeCount: 0, publishedCount: 0, galleryCount: 0, stuckCount: 0, totalVersions: 0 },
+        });
       }
 
       if (subPath === '/api/teacher/overview' && method === 'GET') {
         const [summaryMap, galleryIndex] = await Promise.all([
-          readJsonFile(path.join(storageRoot, 'classroom-summary.json'), {}),
+          readClassroomSummaryMap(storageRoot),
           readGalleryIndex(storageRoot),
         ]);
         const now = Date.now();
@@ -1062,13 +1328,22 @@ async function handleApplicationApi(input) {
         });
       }
 
+      const teacherVersionMatch = subPath.match(/^\/api\/teacher\/students\/([^/]+)\/versions\/([^/]+)$/);
+      if (teacherVersionMatch && method === 'GET') {
+        const targetStudentId = safeId(teacherVersionMatch[1]);
+        const targetVersionId = safeId(teacherVersionMatch[2]);
+        const htmlStr = await readRetainedHtml(storageRoot, targetStudentId, targetVersionId);
+        if (!htmlStr) return json({ error: '未找到该版本的网页内容' }, 404);
+        return json({ id: targetVersionId, html: htmlStr });
+      }
+
       const studentDetailMatch = subPath.match(/^\/api\/teacher\/students\/([^/]+)$/);
       if (studentDetailMatch && method === 'GET') {
         const targetStudentId = safeId(studentDetailMatch[1]);
-        const studentFile = path.join(storageRoot, 'students', `${targetStudentId}.json`);
-        const record = await readJsonFile(studentFile, null);
+        const { record, legacyHtmlMap } = await readStudentRecord(storageRoot, targetStudentId);
         if (!record) return json({ error: '该学生尚未保存作品记录' }, 404);
-        return json(record);
+        const { projects } = await hydrateActiveVersionHtmls(storageRoot, targetStudentId, record.projects || [], legacyHtmlMap);
+        return json({ ...record, projects });
       }
 
       const removeGalleryMatch = subPath.match(/^\/api\/teacher\/gallery\/([^/]+)$/);

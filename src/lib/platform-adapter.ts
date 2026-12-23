@@ -36,7 +36,10 @@ export async function request<T>(
           }),
     });
     const data = await result.json();
-    if (!result.ok) throw new Error(typeof data?.error === 'string' ? data.error : '请求失败，请稍后重试。');
+    if (!result.ok) {
+      const error = new Error(typeof data?.error === 'string' ? data.error : '请求失败，请稍后重试。');
+      throw Object.assign(error, { status: result.status });
+    }
     return data;
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
@@ -54,8 +57,12 @@ export function fetchWorkspace(signal?: AbortSignal) {
   return request<WorkspaceResponse>('workspace', undefined, signal);
 }
 
-export function saveWorkspace(projects: CardProject[], signal?: AbortSignal) {
-  return request<{ ok: boolean; updatedAt: number }>('workspace', { projects }, signal);
+export function saveWorkspace(projects: CardProject[], baseUpdatedAt: number, signal?: AbortSignal) {
+  return request<{ ok: boolean; updatedAt: number }>('workspace', { projects, baseUpdatedAt }, signal);
+}
+
+export function fetchWorkspaceVersion(id: string, signal?: AbortSignal) {
+  return request<{ id: string; html: string }>('workspace/version/' + encodeURIComponent(id), undefined, signal);
 }
 
 export function reportWorkspaceError(error: string, prompt?: string) {
@@ -98,6 +105,14 @@ export function fetchTeacherOverview(signal?: AbortSignal) {
 
 export function fetchTeacherStudentDetail(studentId: string, signal?: AbortSignal) {
   return request<TeacherStudentDetail>('teacher/students/' + encodeURIComponent(studentId), undefined, signal);
+}
+
+export function fetchTeacherStudentVersion(studentId: string, versionId: string, signal?: AbortSignal) {
+  return request<{ id: string; html: string }>(
+    'teacher/students/' + encodeURIComponent(studentId) + '/versions/' + encodeURIComponent(versionId),
+    undefined,
+    signal,
+  );
 }
 
 export function deleteTeacherGalleryCard(cardId: string) {

@@ -18,6 +18,7 @@ import {
   fetchGalleryDetail,
   fetchTeacherOverview,
   fetchTeacherStudentDetail,
+  fetchTeacherStudentVersion,
 } from '../lib/platform-adapter';
 import type {
   CardProject,
@@ -28,6 +29,7 @@ import type {
   TeacherStudentDetail,
   TeacherStudentSummary,
 } from '../types';
+import { versionCount } from '../lib/projects';
 import { CardPreviewFrame } from './CardPreviewFrame';
 
 function formatAgo(timestamp: number) {
@@ -53,6 +55,7 @@ export function TeacherDashboard({ session }: { session: Session }) {
   const [inspectLoading, setInspectLoading] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState('');
   const [activeVersionId, setActiveVersionId] = useState('');
+  const [versionLoadError, setVersionLoadError] = useState('');
   const [deviceMode, setDeviceMode] = useState<'desktop' | 'phone'>('desktop');
   const [reloadNonce, setReloadNonce] = useState(0);
 
@@ -135,6 +138,35 @@ export function TeacherDashboard({ session }: { session: Session }) {
   const activeProject: CardProject | undefined = inspecting?.projects.find((p) => p.id === activeProjectId) || inspecting?.projects[0];
   const activeVersion: CardVersion | undefined =
     activeProject?.versions.find((v) => v.id === activeVersionId) || activeProject?.versions.at(-1);
+
+  useEffect(() => {
+    setVersionLoadError('');
+    if (!inspecting || !activeVersion || activeVersion.html) return;
+    const sid = inspecting.studentId;
+    const vid = activeVersion.id;
+    const controller = new AbortController();
+    void fetchTeacherStudentVersion(sid, vid, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setInspecting((prev) =>
+          prev && prev.studentId === sid
+            ? {
+                ...prev,
+                projects: prev.projects.map((p) => ({
+                  ...p,
+                  versions: p.versions.map((v) => (v.id === vid ? { ...v, html: res.html } : v)),
+                })),
+              }
+            : prev,
+        );
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setVersionLoadError('该版本可能已被学生新迭代自动淘汰，请重新打开查看最新保留版本。');
+        }
+      });
+    return () => controller.abort();
+  }, [inspecting?.studentId, activeVersion?.id, activeVersion?.html]);
 
   return (
     <div className="flex h-screen flex-col bg-[#F6F7FC] text-slate-900">
@@ -383,7 +415,7 @@ export function TeacherDashboard({ session }: { session: Session }) {
                   {inspecting.studentName} 的创作过程与试玩
                 </div>
                 <div className="text-xs text-slate-500">
-                  共 {inspecting.projects.length} 个作品 · 当前作品 {activeProject?.versions.length || 0} 个版本
+                  共 {inspecting.projects.length} 个作品 · 当前作品累计 {activeProject ? versionCount(activeProject) : 0} 版，保留 {activeProject?.versions.length || 0} 版
                 </div>
               </div>
 
@@ -403,7 +435,7 @@ export function TeacherDashboard({ session }: { session: Session }) {
                   >
                     {inspecting.projects.map((p, idx) => (
                       <option key={p.id} value={p.id}>
-                        作品 {idx + 1}：{p.versions.at(-1)?.title || '未命名'}（{p.versions.length} 版）
+                        作品 {idx + 1}：{p.versions.at(-1)?.title || '未命名'}（累计 {versionCount(p)} 版）
                       </option>
                     ))}
                   </select>
@@ -439,9 +471,9 @@ export function TeacherDashboard({ session }: { session: Session }) {
 
             <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
               <aside className="flex h-56 w-full flex-col overflow-y-auto border-b border-slate-200 bg-white p-4 lg:h-auto lg:w-80 lg:border-b-0 lg:border-r">
-                <div className="mb-3 text-xs font-bold text-slate-500">迭代历程（点击切换试玩）</div>
+                <div className="mb-3 text-xs font-bold text-slate-500">近期版本（点击切换试玩）</div>
                 <div className="space-y-3">
-                  {(activeProject?.versions || []).map((v, idx) => (
+                  {(activeProject?.versions || []).map((v) => (
                     <button
                       key={v.id}
                       onClick={() => {
@@ -456,7 +488,7 @@ export function TeacherDashboard({ session }: { session: Session }) {
                     >
                       <div className="flex items-center justify-between text-xs font-bold text-slate-800">
                         <span>
-                          第 {idx + 1} 版 {v.starred ? <Star className="ml-1 inline h-3 w-3 fill-amber-400 text-amber-400" /> : null}
+                          第 {v.versionNumber} 版 {v.starred ? <Star className="ml-1 inline h-3 w-3 fill-amber-400 text-amber-400" /> : null}
                         </span>
                         <span className="font-normal text-slate-400">{v.title}</span>
                       </div>
@@ -470,7 +502,7 @@ export function TeacherDashboard({ session }: { session: Session }) {
               </aside>
 
               <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
-                {activeVersion ? (
+                {activeVersion?.html ? (
                   <CardPreviewFrame
                     key={activeVersion.id}
                     html={activeVersion.html}
@@ -479,6 +511,8 @@ export function TeacherDashboard({ session }: { session: Session }) {
                     deviceMode={deviceMode}
                     reloadNonce={reloadNonce}
                   />
+                ) : activeVersion ? (
+                  <p className="text-sm text-slate-400">{versionLoadError || '正在载入该版本网页…'}</p>
                 ) : (
                   <p className="text-sm text-slate-400">暂无可试玩的版本</p>
                 )}

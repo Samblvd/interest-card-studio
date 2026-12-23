@@ -47,7 +47,12 @@ function trial(html: string, signal: AbortSignal) {
   });
 }
 
-type GeneratedCardPayload = Pick<CardVersion, 'html' | 'title' | 'summary' | 'nextSteps'>;
+type GeneratedCardPayload = {
+  html: string;
+  title: string;
+  summary: string;
+  nextSteps?: string[];
+};
 
 async function requestStreamGenerate(
   payload: Record<string, unknown>,

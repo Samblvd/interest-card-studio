@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handleApplicationApi } from '../server/app.cjs';
 import { inspectCard } from '../server/generation.cjs';
-import { appendVersion, current, newProject } from '../src/lib/projects.ts';
+import { appendVersion, compactProjects, current, newProject, retainRecent, versionCount, versionIds } from '../src/lib/projects.ts';
 import { buildStandaloneHtmlFile } from '../src/lib/card-sdk.ts';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -180,6 +180,128 @@ test('学生云端保存工作台与教师巡场看板权限隔离', async (t) =
 
   const studentDetail = await (await call('teacher/students/stu_1', undefined, undefined, teacherCtx)).json();
   assert.equal(studentDetail.projects[0].versions[0].html, html);
+});
+
+test('120 次迭代只留 5 版、展厅独立与 30 人并发突发 + SSE 拥堵自动重试', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'studio-burst-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  t.mock.property(process, 'env', { RDFZ_APPLICATION_TOKEN: 'testing' });
+
+  const stuCtx = {
+    student: { studentId: 'stu_heavy', name: '高频迭代生', className: '初二科学营' },
+    dataScope: { mode: 'class', dataRoot: root },
+  };
+  const teacherCtx = {
+    teacher: { userId: 'tch_1', classes: [{ id: 'cls_1', name: '初二科学营' }] },
+    dataScope: { mode: 'class', dataRoot: root },
+  };
+
+  let proj = newProject();
+  let baseUpdatedAt = 0;
+  let confirmed = new Set();
+  for (let i = 1; i <= 120; i += 1) {
+    const page = html.replace('实验', '实验V' + i);
+    proj = appendVersion(proj, { id: 'v_' + i, title: '实验V' + i, summary: '更新', prompt: '修改' + i, html: page });
+    const projects = compactProjects([proj], confirmed);
+    assert.equal(projects[0].versions.filter((v) => v.html).length, 1);
+    const response = await call('workspace', { projects, baseUpdatedAt }, undefined, stuCtx);
+    assert.equal(response.status, 200);
+    baseUpdatedAt = (await response.json()).updatedAt;
+    confirmed = versionIds(projects);
+    if (i === 1) {
+      const card = { id: proj.id, title: '实验', html: page, versionNumber: i };
+      assert.equal((await call('gallery', card, undefined, stuCtx)).status, 200);
+    }
+  }
+  const restored = await (await call('workspace', undefined, undefined, stuCtx)).json();
+  const active = restored.projects[0];
+  assert.equal(versionCount(active), 120);
+  assert.deepEqual(active.versions.map((v) => v.versionNumber), [116, 117, 118, 119, 120]);
+  assert.equal(active.versions[0].parentId, undefined);
+  assert.equal(active.versions[0].html, undefined);
+  assert.match(current(active).html, /实验V120/);
+  assert.equal((await call('workspace/version/v_50', undefined, undefined, stuCtx)).status, 404);
+  const dir = join(root, 'interest-cards', 'students', 'stu_heavy');
+  assert.equal((await readdir(join(dir, 'versions'))).length, 5);
+  assert.doesNotMatch(readFileSync(join(dir, 'meta.json'), 'utf8'), /修改50|<!doctype/);
+  const published = await (await call('gallery/' + proj.id, undefined, undefined, stuCtx)).json();
+  assert.match(published.card.html, /实验V1</);
+  const teacherVer = await (await call('teacher/students/stu_heavy/versions/v_116', undefined, undefined, teacherCtx)).json();
+  assert.match(teacherVer.html, /实验V116/);
+  const rollback = { ...active, activeVersionId: 'v_116' };
+  const saved = await call('workspace', { projects: [rollback], baseUpdatedAt }, undefined, stuCtx);
+  assert.equal(saved.status, 200);
+  const reopened = await (await call('workspace', undefined, undefined, stuCtx)).json();
+  assert.match(current(reopened.projects[0]).html, /实验V116/);
+  const summary = await (await call('teacher/overview', undefined, undefined, teacherCtx)).json();
+  assert.equal(summary.students[0].totalVersions, 120);
+  assert.equal(summary.students[0].currentTitle, '实验V116');
+
+  // 2. 模拟 30 个学生同时发起生成请求（验证零锁争用与看板统计准确）
+  const burstResults = await Promise.all(
+    Array.from({ length: 30 }, (_, idx) => {
+      const ctx = {
+        student: { studentId: `burst_${idx + 1}`, name: `同学${idx + 1}`, className: '初二科学营' },
+        dataScope: { mode: 'class', dataRoot: root },
+      };
+      return call('ai/generate', { idea: `第${idx + 1}个创意` }, async () => ({
+        content: '本次变化：完成\n```html\n' + html + '\n```',
+      }), ctx);
+    }),
+  );
+  assert.ok(burstResults.every((r) => r.status === 200));
+  const overview = await (await call('teacher/overview', undefined, undefined, teacherCtx)).json();
+  assert.equal(overview.summary.totalStudents, 31);
+
+  // 3. SSE 首次遇到上游 503 拥堵时自动重试并成功返回
+  let attempts = 0;
+  const retryServices = {
+    async *chatCompletionStream() {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error('gateway_provider_busy'), { status: 503 });
+      yield '本次变化：排队后顺利完成。\n```html\n' + html + '\n```';
+    },
+  };
+  const sseRes = await call('ai/generate', { idea, stream: true }, retryServices, stuCtx, 'POST', {
+    Accept: 'text/event-stream',
+  });
+  const sseText = await sseRes.text();
+  assert.equal(attempts, 2);
+  assert.match(sseText, /重新排队/);
+  assert.match(sseText, /event: done/);
+});
+
+test('当前版在窗口外时额外保留，分叉沿用原编号，过期星标不会固定旧版', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'studio-window-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const ctx = { student: { studentId: 'student' }, dataScope: { mode: 'class', dataRoot: root } };
+  const versions = Array.from({ length: 9 }, (_, i) => ({
+    id: 'v' + (i + 1), title: '作品', prompt: '迭代', summary: '修改', html, starred: i === 1,
+  }));
+  const p = { ...newProject(), versions, activeVersionId: 'v1' };
+  const save = (project, baseUpdatedAt = 0) => call('workspace', { projects: [project], baseUpdatedAt }, undefined, ctx);
+  const read = async () => (await call('workspace', undefined, undefined, ctx)).json();
+  const response = await save(p);
+  assert.equal(response.status, 200);
+  const { projects: [restored], updatedAt } = await read();
+  assert.deepEqual(restored.versions.map((v) => v.id), ['v1', 'v5', 'v6', 'v7', 'v8', 'v9']);
+  assert.deepEqual(retainRecent(p).versions.map((v) => v.id), restored.versions.map((v) => v.id));
+  assert.equal(current(restored).html, html);
+  const fork = appendVersion({ ...restored, activeVersionId: 'v7' }, { ...versions[0], id: 'next' });
+  assert.equal(current(fork).versionNumber, 10);
+  assert.equal(current(fork).parentId, 'v7');
+  assert.equal((await save(fork, updatedAt)).status, 200);
+  assert.equal((await call('workspace/version/v1', undefined, undefined, ctx)).status, 404);
+  assert.equal((await save(restored, updatedAt)).status, 409);
+  const latest = await read();
+  const missing = appendVersion(fork, { ...versions[0], id: 'broken', html: undefined });
+  assert.equal((await save(missing, latest.updatedAt)).status, 400);
+  const folder = join(root, 'interest-cards', 'students', 'student', 'versions');
+  await mkdir(join(folder, 'broken.html'));
+  current(missing).html = html;
+  assert.equal((await save(missing, latest.updatedAt)).status, 500);
+  assert.deepEqual(await read(), latest);
+  assert.equal((await call('workspace/version/v6', undefined, undefined, ctx)).status, 200);
 });
 
 test('旧环境没有 AbortSignal.any 时主动取消和超时仍可区分', async () => {
