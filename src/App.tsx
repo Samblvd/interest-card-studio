@@ -274,7 +274,12 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   const [badgeToast, setBadgeToast] = useState<BadgeDef | null>(null);
   const [galleryCount, setGalleryCount] = useState(0);
   const [myCards, setMyCards] = useState<PulseCardStats[]>([]);
-  const [mySocialStats, setMySocialStats] = useState({ feedbackGivenCount: 0, feedbackAdoptedCount: 0 });
+  const [mySocialStats, setMySocialStats] = useState({
+    feedbackGivenCount: 0,
+    feedbackAdoptedCount: 0,
+    peersPlayedCount: 0,
+    peersLikedCount: 0,
+  });
   const [peerAlert, setPeerAlert] = useState<{ cardId: string; cardTitle: string; authorName: string; content: string } | null>(null);
   const pulseBaselineRef = useRef<{
     initialized: boolean;
@@ -321,6 +326,8 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
         feedbackByCard,
         feedbackGivenCount: mySocialStats.feedbackGivenCount,
         feedbackAdoptedCount: mySocialStats.feedbackAdoptedCount,
+        peersPlayedCount: mySocialStats.peersPlayedCount,
+        peersLikedCount: mySocialStats.peersLikedCount,
       }),
     [projects, badgeFlags, myCards, feedbackByCard, mySocialStats],
   );
@@ -705,11 +712,13 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
           curProj.versions.length > 1 &&
           curProj.activeVersionId !== curProj.versions.at(-1)?.id,
       );
+      const isRemixProj = curProj.versions.some((v) => v.prompt.startsWith('从展厅复制「'));
       const nextProjects = [appendVersion(curProj, next), ...projectsRef.current.slice(1)];
       updateProjects(nextProjects, true);
-      if (wasBranched || options?.errorContext || badgeFlags.adoptedFeedback) {
+      if (wasBranched || isRemixProj || options?.errorContext || badgeFlags.adoptedFeedback) {
         markBadgeFlag({
           ...(wasBranched ? { branched: true } : {}),
+          ...(isRemixProj ? { remixedAndIterated: true } : {}),
           ...(options?.errorContext ? { bugFixed: true } : {}),
           ...(badgeFlags.adoptedFeedback ? { updatedAfterAdopt: true } : {}),
         });
@@ -812,6 +821,14 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
       );
       if (result.card) {
         setGallery((cards) => cards?.map((c) => (c.id === id ? { ...c, ...result.card } : c)));
+        // 立刻刷新一次脉搏统计，让「展厅巡礼官」「热情点赞王」徽章当场弹出庆祝
+        void fetchPulse()
+          .then((p) => {
+            setGalleryCount(p.galleryCount);
+            setMyCards(p.myCards);
+            setMySocialStats(p.myStats);
+          })
+          .catch(() => {});
       }
     } catch (err) {
       setNotice(reason(err));

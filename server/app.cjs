@@ -401,6 +401,8 @@ async function updateClassroomSummary(storageRoot, actor, updater) {
     publishedCardIds: [],
     feedbackGivenCount: 0,
     feedbackAdoptedCount: 0,
+    peersPlayedIds: [],
+    peersLikedIds: [],
     badgeCount: 0,
   };
   const next = updater({
@@ -890,6 +892,8 @@ async function handleApplicationApi(input) {
         myStats: {
           feedbackGivenCount: Number(meSummary.feedbackGivenCount || 0),
           feedbackAdoptedCount: Number(meSummary.feedbackAdoptedCount || 0),
+          peersPlayedCount: Array.isArray(meSummary.peersPlayedIds) ? meSummary.peersPlayedIds.length : 0,
+          peersLikedCount: Array.isArray(meSummary.peersLikedIds) ? meSummary.peersLikedIds.length : 0,
         },
       });
     }
@@ -1304,9 +1308,10 @@ async function handleApplicationApi(input) {
       const targetId = safeId(galleryAction[1]);
       const action = galleryAction[2];
       const indexFile = galleryIndexPath(storageRoot);
-      const { updatedCard, updatedIndex } = await withFileLock(indexFile, async () => {
+      const { updatedCard, updatedIndex, addedLike } = await withFileLock(indexFile, async () => {
         const list = await readGalleryIndex(storageRoot);
         let changed = null;
+        let likedNow = false;
         const next = list.map((c) => {
           if (c.id !== targetId) return c;
           if (action === 'play') {
@@ -1315,14 +1320,32 @@ async function handleApplicationApi(input) {
           }
           const likedBy = new Set(Array.isArray(c.likedBy) ? c.likedBy : []);
           if (likedBy.has(viewerKey)) likedBy.delete(viewerKey);
-          else likedBy.add(viewerKey);
+          else {
+            likedBy.add(viewerKey);
+            likedNow = true;
+          }
           const arr = [...likedBy];
           changed = { ...c, likedBy: arr, likes: arr.length };
           return changed;
         });
         await writeJsonFileAtomic(indexFile, next);
-        return { updatedCard: changed, updatedIndex: next };
+        return { updatedCard: changed, updatedIndex: next, addedLike: likedNow };
       });
+      if (updatedCard && (!updatedCard.authorId || updatedCard.authorId !== actor.id)) {
+        if (action === 'play') {
+          void updateClassroomSummary(storageRoot, actor, (prev) => {
+            const set = new Set(Array.isArray(prev.peersPlayedIds) ? prev.peersPlayedIds : []);
+            set.add(targetId);
+            return { ...prev, peersPlayedIds: [...set].slice(0, 50) };
+          });
+        } else if (action === 'like' && addedLike) {
+          void updateClassroomSummary(storageRoot, actor, (prev) => {
+            const set = new Set(Array.isArray(prev.peersLikedIds) ? prev.peersLikedIds : []);
+            set.add(targetId);
+            return { ...prev, peersLikedIds: [...set].slice(0, 50) };
+          });
+        }
+      }
       return json({
         card: updatedCard ? toPublicGalleryCard(updatedCard, viewerKey) : null,
         cards: updatedIndex.map((c) => toPublicGalleryCard(c, viewerKey)),
@@ -1529,16 +1552,131 @@ async function handleApplicationApi(input) {
         return json({ ...record, projects });
       }
 
+      const deleteStudentProjectMatch = subPath.match(/^\/api\/teacher\/students\/([^/]+)\/projects\/([^/]+)$/);
+      if (deleteStudentProjectMatch && method === 'DELETE') {
+        const targetStudentId = safeId(deleteStudentProjectMatch[1]);
+        const targetProjectId = safeId(deleteStudentProjectMatch[2]);
+        const metaFile = studentMetaPath(storageRoot, targetStudentId);
+
+        let removedPublishedId = '';
+        const updatedRecord = await withFileLock(metaFile, async () => {
+          const { record } = await readStudentRecord(storageRoot, targetStudentId);
+          if (!record) return null;
+          const previous = Array.isArray(record.projects) ? record.projects : [];
+          const removed = previous.find((p) => safeId(p.id) === targetProjectId);
+          if (!removed) return { notFound: true };
+
+          if (removed.publishedGalleryId) removedPublishedId = safeId(removed.publishedGalleryId);
+          const remaining = previous.filter((p) => safeId(p.id) !== targetProjectId);
+          const updatedAt = Math.max(Date.now(), Number(record.updatedAt || 0) + 1);
+          const nextRecord = {
+            ...record,
+            updatedAt,
+            projects: remaining,
+          };
+          await writeJsonFileAtomic(metaFile, nextRecord);
+
+          // 清理被删除作品对应的全部版本 HTML
+          const versionIdsToRemove = (removed.versions || []).map((v) => safeId(v.id)).filter(Boolean);
+          await Promise.all(
+            versionIdsToRemove.map((vid) =>
+              fs.rm(studentVersionHtmlPath(storageRoot, targetStudentId, vid), { force: true }).catch(() => {}),
+            ),
+          );
+          return nextRecord;
+        });
+
+        if (!updatedRecord || updatedRecord.notFound) {
+          return json({ error: '未找到该学生作品' }, 404);
+        }
+
+        // 若该作品曾发布到展厅，一并从展厅彻底下架并清理文件
+        if (removedPublishedId) {
+          const indexFile = galleryIndexPath(storageRoot);
+          await withFileLock(indexFile, async () => {
+            const list = await readGalleryIndex(storageRoot);
+            const next = list.filter((c) => c.id !== removedPublishedId);
+            await writeJsonFileAtomic(indexFile, next);
+          });
+          await Promise.all([
+            fs.rm(galleryHtmlPath(storageRoot, removedPublishedId), { force: true }).catch(() => {}),
+            fs.rm(galleryFeedbackPath(storageRoot, removedPublishedId), { force: true }).catch(() => {}),
+          ]);
+        }
+
+        // 同步更新教师看板摘要
+        const active = updatedRecord.projects[0];
+        const activeVer = active?.versions?.find((v) => v.id === active.activeVersionId) || active?.versions?.at(-1);
+        const publishedCardIds = [...new Set(updatedRecord.projects.map((p) => p.publishedGalleryId).filter(Boolean))];
+        const st = await ensureSummaryLoaded(storageRoot);
+        if (st.map[targetStudentId]) {
+          st.map[targetStudentId] = {
+            ...st.map[targetStudentId],
+            projectCount: updatedRecord.projects.filter((p) => p.versions.length > 0 || p.draft.trim()).length,
+            currentTitle: activeVer?.title || '',
+            currentVersionCount: active?.versions.at(-1)?.versionNumber || 0,
+            publishedCount: publishedCardIds.length,
+            publishedCardIds,
+            ...(updatedRecord.projects.length === 0 ? { lastStatus: 'idle' } : {}),
+          };
+          st.dirty = true;
+          await flushClassroomSummary(storageRoot);
+        }
+
+        const { projects } = await hydrateActiveVersionHtmls(storageRoot, targetStudentId, updatedRecord.projects || []);
+        return json({ ...updatedRecord, projects, removedPublishedId: removedPublishedId || undefined });
+      }
+
+      const deleteGalleryFeedbackMatch = subPath.match(/^\/api\/teacher\/gallery\/([^/]+)\/feedback\/([^/]+)$/);
+      if (deleteGalleryFeedbackMatch && method === 'DELETE') {
+        const targetCardId = safeId(deleteGalleryFeedbackMatch[1]);
+        const targetFbId = safeId(deleteGalleryFeedbackMatch[2]);
+        const fbFile = galleryFeedbackPath(storageRoot, targetCardId);
+        const feedbackList = await withFileLock(fbFile, async () => {
+          const existing = await readJsonFile(fbFile, []);
+          const next = (Array.isArray(existing) ? existing : []).filter((f) => f.id !== targetFbId);
+          await writeJsonFileAtomic(fbFile, next);
+          return next;
+        });
+        const indexFile = galleryIndexPath(storageRoot);
+        await withFileLock(indexFile, async () => {
+          const list = await readGalleryIndex(storageRoot);
+          const next = list.map((c) => (c.id === targetCardId ? { ...c, feedbackCount: feedbackList.length } : c));
+          await writeJsonFileAtomic(indexFile, next);
+        });
+        return json({ feedback: feedbackList });
+      }
+
       const removeGalleryMatch = subPath.match(/^\/api\/teacher\/gallery\/([^/]+)$/);
       if (removeGalleryMatch && method === 'DELETE') {
         const targetId = safeId(removeGalleryMatch[1]);
         const indexFile = galleryIndexPath(storageRoot);
+        let removedCard = null;
         const updatedIndex = await withFileLock(indexFile, async () => {
           const list = await readGalleryIndex(storageRoot);
+          removedCard = list.find((c) => c.id === targetId) || null;
           const next = list.filter((c) => c.id !== targetId);
           await writeJsonFileAtomic(indexFile, next);
           return next;
         });
+        await Promise.all([
+          fs.rm(galleryHtmlPath(storageRoot, targetId), { force: true }).catch(() => {}),
+          fs.rm(galleryFeedbackPath(storageRoot, targetId), { force: true }).catch(() => {}),
+        ]);
+        if (removedCard?.authorId) {
+          const authorKey = safeId(removedCard.authorId);
+          const st = await ensureSummaryLoaded(storageRoot);
+          if (st.map[authorKey]) {
+            const nextIds = (st.map[authorKey].publishedCardIds || []).filter((id) => id !== targetId);
+            st.map[authorKey] = {
+              ...st.map[authorKey],
+              publishedCardIds: nextIds,
+              publishedCount: nextIds.length,
+            };
+            st.dirty = true;
+            await flushClassroomSummary(storageRoot);
+          }
+        }
         return json({ cards: updatedIndex.map((c) => toPublicGalleryCard(c, viewerKey)) });
       }
     }

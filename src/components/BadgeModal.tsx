@@ -145,7 +145,7 @@ export function EvolutionStrip({
     <button
       type="button"
       onClick={onOpenBadges}
-      title="查看全部 12 枚可收集徽章"
+      title={`查看全部 ${BADGE_CATALOG.length} 枚可收集徽章`}
       className="flex w-full items-center justify-between gap-1.5 border-b border-slate-100 bg-slate-50/80 px-3.5 py-2 text-left transition hover:bg-indigo-50/50"
     >
       <div className="flex flex-wrap items-center gap-1">

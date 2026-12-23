@@ -305,7 +305,7 @@ test('当前版在窗口外时额外保留，分叉沿用原编号，过期星�
   assert.equal((await call('workspace/version/v6', undefined, undefined, ctx)).status, 200);
 });
 
-test('实时脉搏 /api/pulse、12 枚徽章判定与教师看板徽章统计', async (t) => {
+test('实时脉搏 /api/pulse、18 枚徽章判定与教师端删除作品/留言管控', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'studio-badges-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   t.mock.property(process, 'env', { RDFZ_APPLICATION_TOKEN: 'testing' });
@@ -314,19 +314,7 @@ test('实时脉搏 /api/pulse、12 枚徽章判定与教师看板徽章统计', 
   const bob = { student: { studentId: 'stu_b', name: '小红', className: '初二科学营' }, dataScope: { mode: 'class', dataRoot: root } };
   const teacher = { teacher: { userId: 'tch_1', classes: [{ id: 'c1', name: '初二科学营' }] }, dataScope: { mode: 'class', dataRoot: root } };
 
-  // 小明发布作品，小红留 2 条建议
-  assert.equal((await call('gallery', { id: 'card_a', title: '橘猫冲浪', html, versionNumber: 3 }, undefined, alice)).status, 200);
-  assert.equal((await call('gallery/card_a/feedback', { content: '加一个加速道具！' }, undefined, bob)).status, 200);
-  assert.equal((await call('gallery/card_a/feedback', { content: '背景可以加点辣椒粒子' }, undefined, bob)).status, 200);
-
-  // 小明轮询 /api/pulse 收到新建议，小红轮询 /api/pulse 看到自己给出 2 条建议
-  const pulseAlice = await (await call('pulse', undefined, undefined, alice)).json();
-  assert.equal(pulseAlice.galleryCount, 1);
-  assert.equal(pulseAlice.feedbackByCard.card_a.length, 2);
-  const pulseBob = await (await call('pulse', undefined, undefined, bob)).json();
-  assert.equal(pulseBob.myStats.feedbackGivenCount, 2);
-
-  // 徽章判定覆盖 12 枚（且验证早期解锁的徽章在旧版淘汰后依然永久保留）
+  // 小明保存并发布作品，小红试玩、点赞并留 2 条建议
   let proj = newProject();
   let persistedUnlocked = [];
   for (let i = 1; i <= 12; i += 1) {
@@ -340,7 +328,7 @@ test('实时脉搏 /api/pulse、12 枚徽章判定与教师看板徽章统计', 
     });
     const stepSet = evaluateBadges({
       projects: [proj],
-      flags: { unlocked: persistedUnlocked, downloaded: false, branched: false, remixed: false, bugFixed: false, adoptedFeedback: false, updatedAfterAdopt: false },
+      flags: { unlocked: persistedUnlocked, downloaded: false, branched: false, remixed: false, remixedAndIterated: false, bugFixed: false, adoptedFeedback: false, updatedAfterAdopt: false },
       myCards: [],
       feedbackByCard: {},
       feedbackGivenCount: 0,
@@ -348,21 +336,69 @@ test('实时脉搏 /api/pulse、12 枚徽章判定与教师看板徽章统计', 
     });
     persistedUnlocked = [...stepSet];
   }
+  const projWithPub = { ...proj, publishedGalleryId: 'card_a' };
+  assert.equal((await call('workspace', { projects: [projWithPub], baseUpdatedAt: 0 }, undefined, alice)).status, 200);
+  assert.equal((await call('gallery', { id: 'card_a', title: '橘猫冲浪', html, versionNumber: 12 }, undefined, alice)).status, 200);
+  assert.equal((await call('gallery/card_a/play', {}, undefined, bob)).status, 200);
+  assert.equal((await call('gallery/card_a/like', {}, undefined, bob)).status, 200);
+  const fb1 = await (await call('gallery/card_a/feedback', { content: '加一个加速道具！' }, undefined, bob)).json();
+  assert.equal((await call('gallery/card_a/feedback', { content: '背景可以加点辣椒粒子' }, undefined, bob)).status, 200);
+
+  // 小明轮询 /api/pulse 收到新建议，小红看到互动计数
+  const pulseAlice = await (await call('pulse', undefined, undefined, alice)).json();
+  assert.equal(pulseAlice.galleryCount, 1);
+  assert.equal(pulseAlice.feedbackByCard.card_a.length, 2);
+  const pulseBob = await (await call('pulse', undefined, undefined, bob)).json();
+  assert.equal(pulseBob.myStats.feedbackGivenCount, 2);
+  assert.equal(pulseBob.myStats.peersPlayedCount, 1);
+  assert.equal(pulseBob.myStats.peersLikedCount, 1);
+
+  // 全部 18 枚徽章判定通过
   const unlocked = evaluateBadges({
-    projects: [{ ...proj, publishedGalleryId: 'card_a' }, appendVersion(newProject(), { id: 'p2v1', title: '二号', summary: 's', prompt: 'p', html })],
-    flags: { unlocked: persistedUnlocked, downloaded: true, branched: true, remixed: false, bugFixed: true, adoptedFeedback: true, updatedAfterAdopt: true },
-    myCards: pulseAlice.myCards,
+    projects: [projWithPub, appendVersion(newProject(), { id: 'p2v1', title: '二号', summary: 's', prompt: 'p', html })],
+    flags: {
+      unlocked: persistedUnlocked,
+      downloaded: true,
+      branched: true,
+      remixed: true,
+      remixedAndIterated: true,
+      bugFixed: true,
+      adoptedFeedback: true,
+      updatedAfterAdopt: true,
+    },
+    myCards: [{ id: 'card_a', title: '橘猫冲浪', likes: 6, plays: 15, feedbackCount: 2 }],
     feedbackByCard: pulseAlice.feedbackByCard,
-    feedbackGivenCount: 2,
+    feedbackGivenCount: 5,
     feedbackAdoptedCount: 1,
+    peersPlayedCount: 3,
+    peersLikedCount: 3,
   });
   assert.equal(unlocked.size, BADGE_CATALOG.length);
+  assert.equal(BADGE_CATALOG.length, 18);
 
   // 上报徽章数到教师看板
   assert.equal((await call('workspace/badges', { count: unlocked.size }, undefined, alice)).status, 200);
   const ov = await (await call('teacher/overview', undefined, undefined, teacher)).json();
   const aliceRow = ov.students.find((s) => s.studentId === 'stu_a');
-  assert.equal(aliceRow.badgeCount, 12);
+  assert.equal(aliceRow.badgeCount, 18);
+
+  // 学生不能调用教师删除接口
+  assert.equal((await call(`teacher/students/stu_a/projects/${proj.id}`, undefined, undefined, alice, 'DELETE')).status, 403);
+  assert.equal((await call(`teacher/gallery/card_a/feedback/${fb1.item.id}`, undefined, undefined, alice, 'DELETE')).status, 403);
+
+  // 教师可删除不恰当留言
+  const delFb = await call(`teacher/gallery/card_a/feedback/${fb1.item.id}`, undefined, undefined, teacher, 'DELETE');
+  assert.equal(delFb.status, 200);
+  assert.equal((await delFb.json()).feedback.length, 1);
+
+  // 教师删除学生乱做的作品时，连带把该作品已发布的展厅记录一并彻底清除
+  const delProj = await call(`teacher/students/stu_a/projects/${proj.id}`, undefined, undefined, teacher, 'DELETE');
+  assert.equal(delProj.status, 200);
+  const delBody = await delProj.json();
+  assert.equal(delBody.projects.length, 0);
+  assert.equal(delBody.removedPublishedId, 'card_a');
+  const galleryAfter = await (await call('gallery', undefined, undefined, bob)).json();
+  assert.equal(galleryAfter.cards.length, 0);
 });
 
 test('精准补丁模式、截断自动续写与补丁未命中整页兜底', async () => {

@@ -4,7 +4,7 @@ function projectVersionCount(p: CardProject) {
   return p.versions.at(-1)?.versionNumber ?? p.versions.length;
 }
 
-export type BadgeCategory = 'start' | 'iterate' | 'craft' | 'social';
+export type BadgeCategory = 'start' | 'iterate' | 'craft' | 'interact' | 'social';
 
 export interface BadgeDef {
   id: string;
@@ -16,14 +16,15 @@ export interface BadgeDef {
 }
 
 export const BADGE_CATEGORIES: { key: BadgeCategory; label: string; subtitle: string }[] = [
-  { key: 'start', label: '创造启程', subtitle: '把想法变成活作品' },
-  { key: 'iterate', label: '深度迭代', subtitle: '越改越好玩、越改越硬核' },
+  { key: 'start', label: '创造启程', subtitle: '把脑洞变成能玩的活作品' },
+  { key: 'iterate', label: '深度迭代', subtitle: '越改越爽、越改越硬核' },
   { key: 'craft', label: '抓虫与留档', subtitle: '像工程师一样测试与探索' },
-  { key: 'social', label: '展厅共创', subtitle: '和全班同学互玩催更' },
+  { key: 'interact', label: '全班互玩', subtitle: '逛展厅、点赞、挑刺、二创魔改' },
+  { key: 'social', label: '人气与共创', subtitle: '发布展示、听劝进化、冲击人气王' },
 ];
 
 export const BADGE_CATALOG: BadgeDef[] = [
-  // 1. 创造启程
+  // 1. 创造启程（3 枚）
   {
     id: 'first_spark',
     icon: '🌱',
@@ -49,7 +50,7 @@ export const BADGE_CATALOG: BadgeDef[] = [
     hint: '在左侧记录或顶部版本菜单切回旧版，基于它改出新方向',
   },
 
-  // 2. 深度迭代
+  // 2. 深度迭代（3 枚）
   {
     id: 'iter_6',
     icon: '🔥',
@@ -75,7 +76,7 @@ export const BADGE_CATALOG: BadgeDef[] = [
     hint: '试试让 AI 加「参数实验室」「关卡编辑器」「原理卡」或「排行榜」',
   },
 
-  // 3. 抓虫与留档
+  // 3. 抓虫与留档（3 枚）
   {
     id: 'bug_fixer',
     icon: '🛠️',
@@ -95,13 +96,55 @@ export const BADGE_CATALOG: BadgeDef[] = [
   {
     id: 'multi_creator',
     icon: '🧩',
-    name: '跨界多面手',
+    name: '脑洞多面手',
     category: 'craft',
-    desc: '创作至少 2 件作品，或在展厅做同款二创魔改',
-    hint: '点顶部「新建」开启第二个脑洞，或去展厅「做个同款」',
+    desc: '独立创作至少 2 件不同的兴趣卡作品',
+    hint: '点顶部「新建」开启第二个全新脑洞并做出第 1 版',
   },
 
-  // 4. 展厅共创
+  // 4. 全班互玩（5 枚 — 强烈鼓励同学互动）
+  {
+    id: 'explorer_play',
+    icon: '🕹️',
+    name: '展厅巡礼官',
+    category: 'interact',
+    desc: '在全班展厅试玩至少 3 件同学的作品',
+    hint: '点进「展厅」，试玩 3 件不同同学发布的作品',
+  },
+  {
+    id: 'cheerleader',
+    icon: '❤️',
+    name: '热情点赞王',
+    category: 'interact',
+    desc: '在全班展厅为至少 3 件同学的作品点赞加油',
+    hint: '在展厅里给 3 件你觉得好玩的同学作品点亮红心',
+  },
+  {
+    id: 'peer_reviewer',
+    icon: '💬',
+    name: '毒舌测试官',
+    category: 'interact',
+    desc: '去展厅试玩并给同学留下至少 2 条改进建议',
+    hint: '在展厅试玩同学作品时，写下 2 条具体的改进点子',
+  },
+  {
+    id: 'super_reviewer',
+    icon: '🧐',
+    name: '金牌品鉴师',
+    category: 'interact',
+    desc: '累计给同学留下至少 5 条真诚的改进建议',
+    hint: '多逛逛展厅，给 5 个作品或场景留下你的好点子',
+  },
+  {
+    id: 'remix_master',
+    icon: '🧬',
+    name: '二创魔改师',
+    category: 'interact',
+    desc: '从展厅「做个同款」并魔改出自己的新版本',
+    hint: '在展厅挑一个作品点「做个同款」，再向 AI 提改动做出新版',
+  },
+
+  // 5. 人气与共创（4 枚 — 发布与正反馈闭环）
   {
     id: 'gallery_debut',
     icon: '🏛️',
@@ -111,20 +154,28 @@ export const BADGE_CATALOG: BadgeDef[] = [
     hint: '点击右下角「发布到展厅」展示你的作品',
   },
   {
-    id: 'peer_reviewer',
-    icon: '💬',
-    name: '毒舌测试官',
-    category: 'social',
-    desc: '去展厅试玩并给同学留下至少 2 条改进建议',
-    hint: '进「全班展厅」试玩同学作品，写出至少 2 条真诚建议',
-  },
-  {
     id: 'feedback_adopter',
     icon: '🤝',
     name: '听劝进化王',
     category: 'social',
     desc: '采纳同学的改进建议并迭代出新版或更新展厅',
     hint: '点开右上角「同学建议」，采纳一条建议改出新版',
+  },
+  {
+    id: 'crowd_favorite',
+    icon: '🎉',
+    name: '人气小爆款',
+    category: 'social',
+    desc: '发布的作品被试玩满 5 次，或收获 3 个点赞',
+    hint: '不断打磨作品并更新到展厅，吸引更多同学试玩点赞',
+  },
+  {
+    id: 'hall_of_fame',
+    icon: '👑',
+    name: '展厅顶流',
+    category: 'social',
+    desc: '发布的作品被试玩满 15 次，或收获 6 个点赞',
+    hint: '把作品改到让全班排队玩，冲击展厅人气热榜！',
   },
 ];
 
@@ -133,6 +184,7 @@ export interface BadgeActionFlags {
   downloaded: boolean;
   branched: boolean;
   remixed: boolean;
+  remixedAndIterated: boolean;
   bugFixed: boolean;
   adoptedFeedback: boolean;
   updatedAfterAdopt: boolean;
@@ -143,6 +195,7 @@ const EMPTY_FLAGS: BadgeActionFlags = {
   downloaded: false,
   branched: false,
   remixed: false,
+  remixedAndIterated: false,
   bugFixed: false,
   adoptedFeedback: false,
   updatedAfterAdopt: false,
@@ -158,6 +211,7 @@ export function loadBadgeFlags(storageKey: string): BadgeActionFlags {
       downloaded: Boolean(parsed?.downloaded),
       branched: Boolean(parsed?.branched),
       remixed: Boolean(parsed?.remixed),
+      remixedAndIterated: Boolean(parsed?.remixedAndIterated),
       bugFixed: Boolean(parsed?.bugFixed),
       adoptedFeedback: Boolean(parsed?.adoptedFeedback),
       updatedAfterAdopt: Boolean(parsed?.updatedAfterAdopt),
@@ -180,8 +234,19 @@ export function evaluateBadges(params: {
   feedbackByCard: Record<string, GalleryFeedbackItem[]>;
   feedbackGivenCount: number;
   feedbackAdoptedCount: number;
+  peersPlayedCount?: number;
+  peersLikedCount?: number;
 }): Set<string> {
-  const { projects, flags, myCards, feedbackByCard, feedbackGivenCount, feedbackAdoptedCount } = params;
+  const {
+    projects,
+    flags,
+    myCards,
+    feedbackByCard,
+    feedbackGivenCount,
+    feedbackAdoptedCount,
+    peersPlayedCount = 0,
+    peersLikedCount = 0,
+  } = params;
   const unlocked = new Set<string>(flags.unlocked);
 
   const maxProjectVersions = projects.reduce((m, p) => Math.max(m, projectVersionCount(p)), 0);
@@ -191,9 +256,13 @@ export function evaluateBadges(params: {
   let hasMechanic = false;
   let hasStarred = false;
   let hasBugPromptFix = flags.bugFixed;
+  let hasRemixedAndIterated = flags.remixedAndIterated;
 
   for (const p of projects) {
     const numMap = new Map(p.versions.map((v) => [v.id, v.versionNumber ?? 0]));
+    const isRemixProject = p.versions.some((v) => v.prompt.startsWith('从展厅复制「'));
+    if (isRemixProject && projectVersionCount(p) >= 2) hasRemixedAndIterated = true;
+
     for (const v of p.versions) {
       if (v.starred) hasStarred = true;
       if (v.parentId) {
@@ -215,6 +284,8 @@ export function evaluateBadges(params: {
 
   const hasPublished = projects.some((p) => Boolean(p.publishedGalleryId)) || myCards.length > 0;
   const hasResolvedFeedback = Object.values(feedbackByCard).some((list) => list.some((f) => f.resolved));
+  const maxPlays = myCards.reduce((m, c) => Math.max(m, Number(c.plays || 0)), 0);
+  const maxLikes = myCards.reduce((m, c) => Math.max(m, Number(c.likes || 0)), 0);
 
   if (maxProjectVersions >= 1) unlocked.add('first_spark');
   if (maxProjectVersions >= 3) unlocked.add('polisher');
@@ -224,19 +295,28 @@ export function evaluateBadges(params: {
   if (hasMechanic) unlocked.add('mechanic_upgrade');
   if (hasBugPromptFix) unlocked.add('bug_fixer');
   if (hasStarred && flags.downloaded) unlocked.add('milestone_star');
-  if (nonEmptyProjects >= 2 || flags.remixed) unlocked.add('multi_creator');
-  if (hasPublished) unlocked.add('gallery_debut');
+  if (nonEmptyProjects >= 2) unlocked.add('multi_creator');
+
+  if (peersPlayedCount >= 3) unlocked.add('explorer_play');
+  if (peersLikedCount >= 3) unlocked.add('cheerleader');
   if (feedbackGivenCount >= 2) unlocked.add('peer_reviewer');
+  if (feedbackGivenCount >= 5) unlocked.add('super_reviewer');
+  if (hasRemixedAndIterated) unlocked.add('remix_master');
+
+  if (hasPublished) unlocked.add('gallery_debut');
   if (flags.updatedAfterAdopt || (feedbackAdoptedCount >= 1 && maxProjectVersions >= 2) || (hasResolvedFeedback && hasPublished)) {
     unlocked.add('feedback_adopter');
   }
+  if (maxPlays >= 5 || maxLikes >= 3) unlocked.add('crowd_favorite');
+  if (maxPlays >= 15 || maxLikes >= 6) unlocked.add('hall_of_fame');
 
   return unlocked;
 }
 
 export function getCreatorRank(unlockedCount: number): { icon: string; title: string } {
-  if (unlockedCount >= 10) return { icon: '👑', title: '科学营传说工匠' };
-  if (unlockedCount >= 7) return { icon: '🏆', title: '首席产品架构师' };
+  if (unlockedCount >= 14) return { icon: '👑', title: '科学营传说工匠' };
+  if (unlockedCount >= 10) return { icon: '🏆', title: '首席产品架构师' };
+  if (unlockedCount >= 7) return { icon: '🌟', title: '展厅人气创作者' };
   if (unlockedCount >= 4) return { icon: '🔥', title: '进阶迭代创客' };
   if (unlockedCount >= 2) return { icon: '🔧', title: '工坊探索者' };
   return { icon: '🌱', title: '初入工坊' };

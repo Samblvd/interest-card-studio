@@ -101,6 +101,8 @@ export interface PulseResponse {
   myStats: {
     feedbackGivenCount: number;
     feedbackAdoptedCount: number;
+    peersPlayedCount: number;
+    peersLikedCount: number;
   };
 }
 

@@ -15,11 +15,14 @@ import {
 } from 'lucide-react';
 import {
   deleteTeacherGalleryCard,
+  deleteTeacherGalleryFeedback,
+  deleteTeacherStudentProject,
   fetchGalleryDetail,
   fetchTeacherOverview,
   fetchTeacherStudentDetail,
   fetchTeacherStudentVersion,
 } from '../lib/platform-adapter';
+import { BADGE_CATALOG } from '../lib/badges';
 import type {
   CardProject,
   CardVersion,
@@ -126,12 +129,50 @@ export function TeacherDashboard({ session }: { session: Session }) {
   }
 
   async function removeGalleryCard(card: GalleryCard) {
-    if (!window.confirm(`确定要从展厅下架「${card.title}」（作者：${card.authorName}）吗？`)) return;
+    if (!window.confirm(`确定要从展厅彻底删除「${card.title}」（作者：${card.authorName}）吗？其展厅网页和留言都会一并清理。`)) return;
     try {
       const res = await deleteTeacherGalleryCard(card.id);
       setOverview((prev) => (prev ? { ...prev, gallery: res.cards } : prev));
+      if (previewCard?.id === card.id) setPreviewCard(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '下架失败');
+      setError(err instanceof Error ? err.message : '删除失败');
+    }
+  }
+
+  async function removeStudentProject(student: TeacherStudentDetail, proj: CardProject) {
+    const title = proj.versions.at(-1)?.title || proj.draft.slice(0, 20) || '未命名作品';
+    const tip = proj.publishedGalleryId
+      ? `确定要删除 ${student.studentName} 的作品「${title}」吗？该作品已发布到展厅，也会一并从展厅下架删除。`
+      : `确定要删除 ${student.studentName} 的作品「${title}」吗？删除后不可恢复。`;
+    if (!window.confirm(tip)) return;
+    try {
+      const updated = await deleteTeacherStudentProject(student.studentId, proj.id);
+      setInspecting(updated);
+      const nextProj = updated.projects.find((p) => p.versions.length > 0) || updated.projects[0];
+      setActiveProjectId(nextProj?.id || '');
+      setActiveVersionId(nextProj?.activeVersionId || nextProj?.versions.at(-1)?.id || '');
+      setReloadNonce((n) => n + 1);
+      void refresh(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '删除学生作品失败');
+    }
+  }
+
+  async function removeFeedbackItem(cardId: string, fbId: string) {
+    if (!window.confirm('确定删除这条同学留言吗？')) return;
+    try {
+      const res = await deleteTeacherGalleryFeedback(cardId, fbId);
+      setPreviewCard((prev) => (prev && prev.id === cardId ? { ...prev, feedback: res.feedback, feedbackCount: res.feedback.length } : prev));
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              gallery: prev.gallery.map((c) => (c.id === cardId ? { ...c, feedbackCount: res.feedback.length } : c)),
+            }
+          : prev,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '删除留言失败');
     }
   }
 
@@ -343,7 +384,7 @@ export function TeacherDashboard({ session }: { session: Session }) {
                           <span className="ml-1 text-slate-400">/ {s.totalGenerations} 次</span>
                           {Number(s.badgeCount || 0) > 0 && (
                             <span className="ml-1.5 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700">
-                              🏅 {s.badgeCount}/12
+                              🏅 {s.badgeCount}/{BADGE_CATALOG.length}
                             </span>
                           )}
                         </td>
@@ -383,10 +424,10 @@ export function TeacherDashboard({ session }: { session: Session }) {
                     <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-2xl">{card.icon}</span>
                     <button
                       onClick={() => void removeGalleryCard(card)}
-                      title="下架此作品"
-                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      title="彻底删除此展厅作品"
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-3.5 w-3.5" /> 删除
                     </button>
                   </div>
                   <h3 className="mt-3 text-base font-bold text-slate-900">{card.title}</h3>
@@ -451,6 +492,14 @@ export function TeacherDashboard({ session }: { session: Session }) {
                 >
                   <RotateCcw className="h-3.5 w-3.5" /> 重玩
                 </button>
+                {activeProject && (
+                  <button
+                    onClick={() => void removeStudentProject(inspecting, activeProject)}
+                    className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> 删除此作品
+                  </button>
+                )}
                 <div className="flex rounded-xl border border-slate-200 bg-slate-50 p-0.5">
                   <button
                     onClick={() => setDeviceMode('phone')}
@@ -547,6 +596,12 @@ export function TeacherDashboard({ session }: { session: Session }) {
                   <RotateCcw className="h-3.5 w-3.5" /> 重玩
                 </button>
                 <button
+                  onClick={() => void removeGalleryCard(previewCard)}
+                  className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> 删除展厅作品
+                </button>
+                <button
                   onClick={() => setPreviewCard(null)}
                   className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                 >
@@ -554,14 +609,37 @@ export function TeacherDashboard({ session }: { session: Session }) {
                 </button>
               </div>
             </div>
-            <div className="flex min-h-0 flex-1 items-center justify-center p-4">
-              <CardPreviewFrame
-                html={previewCard.html}
-                cardId={previewCard.id}
-                playerName="课堂大屏"
-                deviceMode="desktop"
-                reloadNonce={reloadNonce}
-              />
+            <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+              <div className="flex min-h-0 flex-1 items-center justify-center p-4">
+                <CardPreviewFrame
+                  html={previewCard.html}
+                  cardId={previewCard.id}
+                  playerName="课堂大屏"
+                  deviceMode="desktop"
+                  reloadNonce={reloadNonce}
+                />
+              </div>
+              {Array.isArray(previewCard.feedback) && previewCard.feedback.length > 0 && (
+                <aside className="flex h-48 w-full flex-col border-t border-slate-200 bg-white p-4 lg:h-auto lg:w-72 lg:border-l lg:border-t-0">
+                  <div className="mb-2 text-xs font-bold text-slate-700">同学留言管理（{previewCard.feedback.length}）</div>
+                  <div className="flex-1 space-y-2 overflow-y-auto">
+                    {previewCard.feedback.map((fb) => (
+                      <div key={fb.id} className="rounded-xl border border-slate-100 bg-slate-50 p-2.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-700">{fb.authorName}</span>
+                          <button
+                            onClick={() => void removeFeedbackItem(previewCard.id, fb.id)}
+                            className="text-[11px] font-medium text-rose-600 hover:underline"
+                          >
+                            删除
+                          </button>
+                        </div>
+                        <p className="mt-1 text-slate-600">{fb.content}</p>
+                      </div>
+                    ))}
+                  </div>
+                </aside>
+              )}
             </div>
           </div>
         </div>

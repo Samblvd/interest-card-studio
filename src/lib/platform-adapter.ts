@@ -110,3 +110,19 @@ export function fetchTeacherStudentVersion(studentId: string, versionId: string,
 export function deleteTeacherGalleryCard(cardId: string) {
   return request<{ cards: GalleryCard[] }>('teacher/gallery/' + encodeURIComponent(cardId), undefined, undefined, 'DELETE');
 }
+export function deleteTeacherStudentProject(studentId: string, projectId: string) {
+  return request<TeacherStudentDetail & { removedPublishedId?: string }>(
+    'teacher/students/' + encodeURIComponent(studentId) + '/projects/' + encodeURIComponent(projectId),
+    undefined,
+    undefined,
+    'DELETE',
+  );
+}
+export function deleteTeacherGalleryFeedback(cardId: string, fbId: string) {
+  return request<{ feedback: GalleryFeedbackItem[] }>(
+    'teacher/gallery/' + encodeURIComponent(cardId) + '/feedback/' + encodeURIComponent(fbId),
+    undefined,
+    undefined,
+    'DELETE',
+  );
+}
