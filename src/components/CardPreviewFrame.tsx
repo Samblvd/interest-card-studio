@@ -92,7 +92,7 @@ export function CardPreviewFrame({
         key={cardId + '-' + reloadNonce}
         ref={iframeRef}
         title="兴趣卡实时试玩"
-        sandbox="allow-scripts"
+        sandbox="allow-scripts allow-downloads"
         referrerPolicy="no-referrer"
         srcDoc={srcDoc}
         className="h-full w-full border-0 bg-white"

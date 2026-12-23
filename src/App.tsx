@@ -19,6 +19,7 @@ import {
   Plus,
   RotateCcw,
   Send,
+  Shuffle,
   Smartphone,
   Sparkles,
   Square,
@@ -64,35 +65,47 @@ import type {
   StreamProgress,
 } from './types';
 
-const START_EXAMPLES = [
-  { label: '⚽ 足球绕过人墙', prompt: '做一个任意球弧线实验：拖动调整踢球力度和旋转，让足球绕过人墙飞进球门' },
-  { label: '🌕 月球跳高实验室', prompt: '做一个不同星球的跳高模拟：切换地球、月球、火星，按住蓄力起跳，对比跳起高度和落地时间' },
-  { label: '🌿 会生长的分形花园', prompt: '设计一座会生长的数学花园：点击播种，调角度和分支比例看植物长出不同形态' },
-  { label: '🪐 行星引力弹弓', prompt: '做一个太阳系引力弹弓模拟器：拖动发射飞船，调整初速度和角度，看飞船能不能绕行星加速' },
-  { label: '🎵 旋律画板', prompt: '做一个边画画边作曲的音乐画板：在不同高度画线条会发出不同音高，还能循环播放节奏' },
-  { label: '🏓 双人弹球对战', prompt: '做一个同屏双人科幻弹球小游戏：支持单人打电脑，也支持左右双人用键盘或触控对战' },
+const IDEA_POOL = [
+  { label: '⚽ 足球绕过人墙', prompt: '做一个任意球弧线实验：拖动调整踢球力度和旋转，让足球绕过人墙飞进球门，进球有欢呼和慢动作轨迹' },
+  { label: '🌕 月球跳高实验室', prompt: '做一个不同星球的跳高模拟：切换地球、月球、火星、木星，按住蓄力起跳，对比跳起高度、滞空时间和重力单位' },
+  { label: '🐱 火锅冲浪橘猫', prompt: '做一个脑洞躲避小游戏：一只戴墨镜的橘猫踩着木勺在沸腾火锅里冲浪，躲开飞来的辣椒和丸子、吃掉肥牛卷加速' },
+  { label: '🪐 行星引力弹弓', prompt: '做一个太阳系引力弹弓模拟器：拖动发射探测飞船，调整初速度和角度，利用行星引力甩尾加速飞向目标星门' },
+  { label: '🎨 流体光影画板', prompt: '做一个发光粒子流体画板：鼠标拖动带出绚丽流光涡旋，可切换引力吸聚、对称万花筒和霓虹配色，还能一键保存作品图片' },
+  { label: '⚡ 霓虹物理弹球台', prompt: '做一个霓虹科幻风单人物理弹球台：按住蓄力发射弹球，撞击发光挡板、加速轨道和连击倍率靶，打爆核心触发多球狂欢' },
+  { label: '🤖 嘴硬电子宠物', prompt: '养一只会跟你斗嘴的赛博电子宠物：有丰富动态表情，可以喂食、摸头、出脑筋急转弯或惹它生气，还会触发隐藏进化彩蛋' },
+  { label: '🦠 校园谣言模拟器', prompt: '做一个校园传闻/病毒传播模拟沙盘：一群小圆点在教室和操场走动，滑动调节传播率、辟谣速度和戴口罩比例，实时看曲线变化' },
+  { label: '🌿 会生长的分形花园', prompt: '设计一座会生长的数学花园：点击地面播下种子，调节分叉角度、风力和生长速度，看每棵树长出独一无二的形态' },
+  { label: '🧋 爆单奶茶店', prompt: '做一个手忙脚乱的奶茶店经营小游戏：看顾客头顶气泡快速配茶底、加珍珠冰块和封口，连击出餐有小费暴击' },
+  { label: '🧱 像素沙盒世界', prompt: '做一个 2D 像素元素物理沙盒：选沙子、水、火、木头、炸药在画布上涂抹，看元素之间真实的下落、流动、燃烧和爆炸反应' },
+  { label: '🚀 弹幕躲避飞船', prompt: '做一个星际弹幕躲避小游戏：手指/鼠标拖动飞船在绚丽几何弹幕中穿梭，擦弹集满能量可按空格或点击放全屏清弹大招' },
+  { label: '🐙 奇怪生物捏脸机', prompt: '做一个奇异深海生物捏脸工坊：自由组合眼睛、触手、发光花纹和配饰，点击“随机变异”生成离谱又可爱的生物并可保存图片' },
+  { label: '⚡ 多米诺连锁机关', prompt: '做一个物理连锁机关沙盘：在画布上摆放骨牌、弹簧、斜坡和保龄球，点击推倒第一块，测试能不能一路触发终点礼花' },
+  { label: '🐟 赛博生态鱼缸', prompt: '做一个会自己演化的发光生态鱼缸：点击投食、调节水温与光照，小鱼会群游追食、大鱼会捕食，还能自定义放新鱼种' },
+  { label: '🔦 激光反射迷宫', prompt: '做一个光学反射解谜工坊：拖动旋转平面镜、棱镜和分光器，把彩色激光绕过障碍精准射中所有水晶靶心，还带自定义关卡' },
+  { label: '🕳️ 黑洞吞噬宇宙', prompt: '做一个黑洞成长吞噬小游戏：拖动小黑洞先吞小行星和卫星变大，质量够大后再吞行星和恒星，小心躲开更大的黑洞' },
+  { label: '🏰 极简塔防沙盘', prompt: '做一个霓虹几何塔防小游戏：在路径旁放置激光塔、减速冰塔和范围炮塔，抵御一波波加速来袭的几何军团并升级炮塔' },
 ];
 
 function stageCapsules(versionCount: number): { label: string; template: string }[] {
   if (versionCount <= 1) {
     return [
-      { label: '✋ 调顺手感', template: '优化一下操作手感：现在感觉【这里填写哪里别扭】，希望能改成【想要的体验】' },
-      { label: '💡 加新手引导', template: '加一个简短清晰的操作说明，让第一次玩的同学一眼就知道怎么上手' },
-      { label: '🎨 升级画面反馈', template: '让画面更有细节，操作成功或碰撞时加上明显的动效和音效反馈' },
+      { label: '✨ 加粒子和动效', template: '强化纯视觉爽感和反馈：在操作、碰撞或得分时加上粒子特效、漂浮数值、轨迹拖尾和轻微震屏' },
+      { label: '🎯 调顺手感', template: '优化一下操作手感：现在感觉【写哪里别扭/太难/太快】，希望能改成【想要的体验】' },
+      { label: '🎉 加一个惊喜彩蛋', template: '给作品加一个意想不到的趣味彩蛋或隐藏机制，比如【写一个你觉得好玩的点子】' },
     ];
   }
   if (versionCount <= 3) {
     return [
-      { label: '🧪 参数实验室', template: '加一个参数实验室面板，可以用滑块调节【写1-2个参数，如重力/速度/摩擦】，标明单位，并能一键恢复默认' },
-      { label: '👥 同屏双人模式', template: '保留单人模式，新增一个同屏双人对战/合作模式，分别处理双方操作、得分和重开' },
-      { label: '🧱 关卡编辑器', template: '加一个自定义关卡/规则编辑器，让我可以自己摆放障碍或设置目标，还能立即试玩和重置' },
-      { label: '🏆 全班排行榜', template: '在通关或结算时接入全班排行榜，记录最高分并展示前 10 名' },
+      { label: '💥 加道具/连击/新机制', template: '增加一个让玩法更上头的新机制或道具（比如【加速/大招/连击倍率/随机事件】），并配清楚的图标提示' },
+      { label: '🧪 参数实验室', template: '加一个参数实验室面板，可以用滑块调节【写1-2个参数，如重力/速度/数量】，标明单位并能一键重置' },
+      { label: '🧱 关卡编辑器', template: '加一个自定义关卡/场景编辑器，让我能自己摆放元素并立刻试玩和重置' },
+      { label: '🏆 全班排行榜', template: '在结算时接入全班排行榜，记录最高分并展示前 10 名' },
     ];
   }
   return [
-    { label: '🔬 背后原理卡', template: '加一个可展开的「背后的科学原理」小卡片，用初二能看懂的话解释这里的规律和关键参数' },
-    { label: '🛡️ 极端边界测试', template: '检查一下当参数调到最大/最小或快速连点时有没有穿模、卡死或数值异常，并修好它' },
-    { label: '🧪 参数实验室', template: '加一组可调节的实验参数滑块并实时显示数据变化图表' },
+    { label: '🎨 美术氛围大升级', template: '保持现有玩法不变，把整体美术风格升级成【如像素霓虹/手绘插画/深空科幻/复古游戏机】，让细节和动画更精致' },
+    { label: '🔬 背后原理卡', template: '加一个可展开的「背后的原理」小卡片，用初二能看懂的话解释这里的科学规律或机制' },
+    { label: '🛡️ 极端边界测试', template: '检查一下当参数调到最大/最小、疯狂连点或切屏回来时有没有穿模、卡死或数值异常，并修好它' },
     { label: '⚡ 精简整理代码', template: '先帮我精简整理一下代码结构，保持全部已有玩法不变，并优化【你想改的细节】' },
   ];
 }
@@ -193,6 +206,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   const [loadingVersionId, setLoadingVersionId] = useState('');
 
   const [nonce, setNonce] = useState(0);
+  const [ideaPage, setIdeaPage] = useState(0);
   const [phone, setPhone] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [mobilePreview, setMobilePreview] = useState(false);
@@ -810,7 +824,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
               💡 好想法小公式：<strong>主题</strong> + <strong>玩家怎么操作</strong> + <strong>画面会有什么变化</strong>
             </p>
             <div className="ideas">
-              {START_EXAMPLES.map((item) => (
+              {IDEA_POOL.slice(ideaPage * 6, ideaPage * 6 + 6).map((item) => (
                 <button
                   key={item.label}
                   disabled={!!stage}
@@ -820,6 +834,14 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
                   {item.label}
                 </button>
               ))}
+              <button
+                type="button"
+                disabled={!!stage}
+                onClick={() => setIdeaPage((p) => (p + 1) % Math.ceil(IDEA_POOL.length / 6))}
+                className="inline-flex items-center gap-1 !border-indigo-200 !bg-indigo-50/70 !text-indigo-700 hover:!bg-indigo-100"
+              >
+                <Shuffle className="h-3.5 w-3.5" /> 换一批脑洞
+              </button>
             </div>
           </div>
         </main>
