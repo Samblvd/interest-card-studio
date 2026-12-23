@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const http = require('node:http');
 const { Readable } = require('node:stream');
-const { critiquePrompts, prompts, inspectCard, parseCritique, stitchContinuation, validCard } = require('./generation.cjs');
+const { checkJsSyntax, critiquePrompts, prompts, inspectCard, parseCritique, stitchContinuation, validCard } = require('./generation.cjs');
 
 const writeQueues = new Map();
 const activeGenerations = new Set();
@@ -314,9 +314,12 @@ function mapModelError(error) {
   return { status: 502, error: 'AI 暂时没有完成创作，请稍后重试。' };
 }
 
-function mapInspectFailure(reason) {
+function mapInspectFailure(reason, detail) {
   if (reason === 'truncated') {
     return '作品代码偏长导致输出被截断。可以让 AI「先精简整理代码结构」，或把这次改动拆小一点再试。';
+  }
+  if (reason === 'syntax_error') {
+    return detail ? `生成的代码存在语法问题（${detail}），请重试或把改动拆小一点。` : '生成的代码存在语法问题，请重试。';
   }
   return '这次网页不完整或含外部依赖，请重试或缩小改动。';
 }
@@ -1193,9 +1196,21 @@ async function handleApplicationApi(input) {
             inspected = inspectCard(fullText, baseHtml);
           }
 
-          // 2. 补丁未命中时自动切换精简整页模式重试 1 次
-          if (!inspected.ok && inspected.reason === 'patch_mismatch' && baseHtml && !request.signal?.aborted && Date.now() - startedAt < 65_000) {
-            activePrompts = prompts(body, { forceFullHtml: true });
+          // 2. 补丁未命中或脚本语法错误时，自动切换精简整页模式重试 1 次
+          if (
+            !inspected.ok &&
+            ((inspected.reason === 'patch_mismatch' && baseHtml) || inspected.reason === 'syntax_error') &&
+            !request.signal?.aborted &&
+            Date.now() - startedAt < 65_000
+          ) {
+            const retryBody =
+              inspected.reason === 'syntax_error'
+                ? {
+                    ...body,
+                    runtimeError: `上次生成的代码存在 JS 语法错误（${inspected.detail || '请检查括号和语句完整'}），请务必完整修复，确保零报错启动。`,
+                  }
+                : body;
+            activePrompts = prompts(retryBody, { forceFullHtml: true });
             fullText = await callPlatformOrEnvModel({ request, runtimeServices, ...activePrompts });
             inspected = inspectCard(fullText, baseHtml);
             if (!inspected.ok && inspected.reason === 'truncated' && !request.signal?.aborted && Date.now() - startedAt < 90_000) {
@@ -1215,7 +1230,7 @@ async function handleApplicationApi(input) {
           }
 
           if (!inspected.ok) {
-            const msg = mapInspectFailure(inspected.reason);
+            const msg = mapInspectFailure(inspected.reason, inspected.detail);
             void updateClassroomSummary(storageRoot, actor, (prev) => ({
               ...prev,
               lastError: msg,
@@ -1358,11 +1373,26 @@ async function handleApplicationApi(input) {
               inspected = inspectCard(fullText, baseHtml);
             }
 
-            // 2. 补丁未命中时自动切换精简整页模式重试 1 次
-            if (!inspected.ok && inspected.reason === 'patch_mismatch' && baseHtml && !request.signal?.aborted && Date.now() - startedAt < 65_000) {
-              const note = '正在自动切换整页精简模式确保改动完整…';
+            // 2. 补丁未命中或脚本语法错误时，自动切换精简整页模式重试 1 次
+            if (
+              !inspected.ok &&
+              ((inspected.reason === 'patch_mismatch' && baseHtml) || inspected.reason === 'syntax_error') &&
+              !request.signal?.aborted &&
+              Date.now() - startedAt < 65_000
+            ) {
+              const note =
+                inspected.reason === 'syntax_error'
+                  ? '检测到脚本语法问题，AI 正在自动修复重整…'
+                  : '正在自动切换整页精简模式确保改动完整…';
               sendEvent('progress', { stage: 'writing_code', chars: 0, summaryPreview: note });
-              activePrompts = prompts(body, { forceFullHtml: true });
+              const retryBody =
+                inspected.reason === 'syntax_error'
+                  ? {
+                      ...body,
+                      runtimeError: `上次生成的代码存在 JS 语法错误（${inspected.detail || '请检查括号和语句完整'}），请务必完整修复，确保零报错启动。`,
+                    }
+                  : body;
+              activePrompts = prompts(retryBody, { forceFullHtml: true });
               fullText = await streamCollect({ request, runtimeServices, ...activePrompts }, 0, note);
               inspected = inspectCard(fullText, baseHtml);
               if (!inspected.ok && inspected.reason === 'truncated' && !request.signal?.aborted && Date.now() - startedAt < 95_000) {
@@ -1389,7 +1419,7 @@ async function handleApplicationApi(input) {
 
             sendEvent('progress', { stage: 'validating', chars: fullText.length, summaryPreview: '' });
             if (!inspected.ok) {
-              const msg = mapInspectFailure(inspected.reason);
+              const msg = mapInspectFailure(inspected.reason, inspected.detail);
               void updateClassroomSummary(storageRoot, actor, (prev) => ({
                 ...prev,
                 lastError: msg,
@@ -2066,6 +2096,194 @@ async function handleApplicationApi(input) {
         }).catch(() => {});
 
         return json({ ok: true, removedStudentId: targetStudentId, removedGalleryIds: [...removedGalleryIds] });
+      }
+
+      // 教师清除某个学生的红字报错状态（比如已确认作品正常，消除误报预警）
+      const clearStudentErrorMatch = subPath.match(/^\/api\/teacher\/students\/([^/]+)\/clear-error$/);
+      if (clearStudentErrorMatch && method === 'POST') {
+        const targetStudentId = safeId(clearStudentErrorMatch[1]);
+        const st = await ensureSummaryLoaded(storageRoot);
+        if (st.map[targetStudentId]) {
+          const prevSum = st.map[targetStudentId];
+          st.map[targetStudentId] = {
+            ...prevSum,
+            lastError: '',
+            consecutiveErrors: 0,
+            lastStatus: Number(prevSum.publishedCount || 0) > 0 ? 'published' : 'idle',
+          };
+          st.dirty = true;
+          await flushClassroomSummary(storageRoot);
+        }
+        return json({ ok: true });
+      }
+
+      // 教师在后台一键用 AI 帮学生修复报错作品，保存为新版本并清除报错状态
+      const fixStudentProjectMatch = subPath.match(/^\/api\/teacher\/students\/([^/]+)\/projects\/([^/]+)\/fix$/);
+      if (fixStudentProjectMatch && method === 'POST') {
+        const targetStudentId = safeId(fixStudentProjectMatch[1]);
+        const requestedProjectId = safeId(fixStudentProjectMatch[2]);
+        const body = await readJsonBody(request, 16 * 1024);
+        const metaFile = studentMetaPath(storageRoot, targetStudentId);
+
+        const [{ record, legacyHtmlMap }, summaryMap] = await Promise.all([
+          readStudentRecord(storageRoot, targetStudentId),
+          readClassroomSummaryMap(storageRoot),
+        ]);
+        if (!record || !Array.isArray(record.projects) || record.projects.length === 0) {
+          return json({ error: '该学生还没有可修复的已保存作品。' }, 404);
+        }
+
+        const targetProj =
+          requestedProjectId === 'latest'
+            ? record.projects.find((p) => Array.isArray(p.versions) && p.versions.length > 0)
+            : record.projects.find((p) => safeId(p.id) === requestedProjectId);
+        if (!targetProj || !Array.isArray(targetProj.versions) || targetProj.versions.length === 0) {
+          return json({ error: '未找到该学生可修复的版本。' }, 404);
+        }
+
+        const requestedVersionId = body.versionId ? safeId(body.versionId) : '';
+        const targetVer =
+          (requestedVersionId && targetProj.versions.find((v) => safeId(v.id) === requestedVersionId)) ||
+          targetProj.versions.find((v) => v.id === targetProj.activeVersionId) ||
+          targetProj.versions.at(-1);
+        if (!targetVer) return json({ error: '未找到可修复的版本。' }, 404);
+
+        let baseHtml = targetVer.html || legacyHtmlMap?.get(safeId(targetVer.id)) || '';
+        if (!baseHtml) baseHtml = await readRetainedHtml(storageRoot, targetStudentId, targetVer.id);
+        if (!validCard(baseHtml)) return json({ error: '该版本源码缺失，无法自动修复。' }, 400);
+
+        const syntaxCheck = checkJsSyntax(baseHtml);
+        const rawErr = String(body.errorDetail || summaryMap[targetStudentId]?.lastError || '').trim();
+        const combinedError = [
+          syntaxCheck ? `静态语法检查发现：${syntaxCheck}` : '',
+          rawErr && !/Script error\.?$/i.test(rawErr) ? rawErr : '',
+          '请全面排查空指针/DOM 未就绪/变量未定义/数组越界/事件监听和状态锁问题，确保点击操作、动画循环与重来全程零报错。',
+        ]
+          .filter(Boolean)
+          .join('；');
+
+        const fixIdea = `老师协助一键修复作品运行报错：保留「${targetVer.title}」的全部现有玩法、画面和创意，彻底修好启动及试玩时的脚本错误，并精简整理代码确保稳定运行。`;
+        const fixPrompts = prompts(
+          { idea: fixIdea, base: { id: targetVer.id, html: baseHtml }, runtimeError: combinedError },
+          { forceFullHtml: true },
+        );
+        if (!fixPrompts) return json({ error: '无法构造修复任务。' }, 400);
+
+        let inspected;
+        try {
+          let fullText = await callPlatformOrEnvModel({ request, runtimeServices, ...fixPrompts });
+          inspected = inspectCard(fullText, baseHtml);
+          if (!inspected.ok && inspected.reason === 'truncated' && !request.signal?.aborted) {
+            const tail = await callPlatformOrEnvModel({
+              request,
+              runtimeServices,
+              messages: [
+                { role: 'system', content: fixPrompts.systemPrompt },
+                { role: 'user', content: fixPrompts.userPrompt },
+                { role: 'assistant', content: fullText },
+                {
+                  role: 'user',
+                  content: '上一条输出被截断了。请紧接着上面的最后一个字符继续输出剩余代码，直到 </html>，不要重复已输出部分。',
+                },
+              ],
+            });
+            fullText = stitchContinuation(fullText, tail);
+            inspected = inspectCard(fullText, baseHtml);
+          }
+        } catch (error) {
+          const mapped = mapModelError(error);
+          return json({ error: mapped.error }, mapped.status);
+        }
+
+        if (!inspected || !inspected.ok) {
+          return json({ error: mapInspectFailure(inspected?.reason, inspected?.detail) }, 422);
+        }
+
+        const newVersionId = `fix_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const nextVersionNumber = Math.max(0, Number(targetProj.versions.at(-1)?.versionNumber || targetProj.versions.length)) + 1;
+        const newVersionMeta = {
+          id: newVersionId,
+          parentId: targetVer.id,
+          versionNumber: nextVersionNumber,
+          title: inspected.card.title || targetVer.title,
+          summary: `🛠️ 老师协助修复：${inspected.card.summary}`,
+          ...(Array.isArray(inspected.card.nextSteps) && inspected.card.nextSteps.length
+            ? { nextSteps: inspected.card.nextSteps }
+            : {}),
+          prompt: '🛠️ 老师协助 AI 修复运行报错',
+          createdAt: Date.now(),
+        };
+
+        await writeTextFileAtomic(studentVersionHtmlPath(storageRoot, targetStudentId, newVersionId), inspected.card.html);
+
+        const updatedRecord = await withFileLock(metaFile, async () => {
+          const { record: latest } = await readStudentRecord(storageRoot, targetStudentId);
+          if (!latest) return record;
+          const nextProjects = (latest.projects || []).map((p) => {
+            if (safeId(p.id) !== safeId(targetProj.id)) return p;
+            return recentProject({
+              ...p,
+              versions: [...(p.versions || []), newVersionMeta],
+              activeVersionId: newVersionId,
+            });
+          });
+          const nextRecord = {
+            ...latest,
+            updatedAt: Math.max(Date.now(), Number(latest.updatedAt || 0) + 1),
+            projects: nextProjects,
+          };
+          await writeJsonFileAtomic(metaFile, nextRecord);
+          return nextRecord;
+        });
+
+        // 若该作品已发布到展厅，顺便同步更新展厅 HTML 与版本号
+        let updatedCard = null;
+        if (targetProj.publishedGalleryId) {
+          const cid = safeId(targetProj.publishedGalleryId);
+          const indexFile = galleryIndexPath(storageRoot);
+          await writeTextFileAtomic(galleryHtmlPath(storageRoot, cid), inspected.card.html);
+          updatedCard = await withFileLock(indexFile, async () => {
+            const list = await readGalleryIndex(storageRoot);
+            let hit = null;
+            const next = list.map((c) => {
+              if (c.id !== cid) return c;
+              hit = { ...c, versionNumber: nextVersionNumber, publishedAt: Date.now() };
+              return hit;
+            });
+            if (hit) await writeJsonFileAtomic(indexFile, next);
+            return hit ? toPublicGalleryCard(hit, viewerKey) : null;
+          });
+        }
+
+        const st = await ensureSummaryLoaded(storageRoot);
+        if (st.map[targetStudentId]) {
+          const prevSum = st.map[targetStudentId];
+          const remainingVersions = (updatedRecord.projects || []).reduce(
+            (sum, p) => sum + Math.max(0, Number(p.versions.at(-1)?.versionNumber || p.versions.length || 0)),
+            0,
+          );
+          st.map[targetStudentId] = {
+            ...prevSum,
+            currentTitle: newVersionMeta.title,
+            currentVersionCount: nextVersionNumber,
+            totalVersions: Math.max(Number(prevSum.totalVersions || 0) + 1, remainingVersions),
+            lastError: '',
+            consecutiveErrors: 0,
+            lastPrompt: newVersionMeta.prompt,
+            lastStatus: Number(prevSum.publishedCount || 0) > 0 ? 'published' : 'idle',
+            lastActiveAt: Date.now(),
+          };
+          st.dirty = true;
+          await flushClassroomSummary(storageRoot);
+        }
+
+        const { projects } = await hydrateActiveVersionHtmls(storageRoot, targetStudentId, updatedRecord.projects || []);
+        return json({
+          ok: true,
+          version: { ...newVersionMeta, html: inspected.card.html },
+          student: { ...updatedRecord, projects },
+          ...(updatedCard ? { card: updatedCard } : {}),
+        });
       }
 
       // 教师代学生发布/更新指定作品到全班展厅（支持 projectId === 'latest' 自动选取最新有版本的作品）

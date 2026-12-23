@@ -9,19 +9,83 @@ function buildStudioBridgeScript(cardId: string, playerName: string): string {
   var pending = Object.create(null);
   var seq = 0;
 
+  var lastDetailedErrorAt = 0;
+
   function reportRuntimeError(msg) {
+    var text = String(msg || '运行出错').slice(0, 300);
+    var now = Date.now();
+    if (/^Script error\.?$/i.test(text) && now - lastDetailedErrorAt < 250) return;
+    if (!/^Script error\.?$/i.test(text)) lastDetailedErrorAt = now;
     try {
       window.parent.postMessage({
         channel: 'INTEREST_CARD_STUDIO_ERROR',
         cardId: CARD_ID,
-        message: String(msg || '运行出错').slice(0, 300)
+        message: text
       }, '*');
     } catch (e) {}
   }
 
+  function formatErr(err) {
+    if (!err) return '脚本运行出错';
+    if (typeof err === 'string') return err;
+    var name = err.name && err.name !== 'Error' ? err.name + ': ' : '';
+    return name + (err.message || String(err));
+  }
+
+  function wrapCallback(fn) {
+    if (typeof fn !== 'function' || fn.__csWrapped) return fn;
+    var wrapped = function () {
+      try {
+        return fn.apply(this, arguments);
+      } catch (err) {
+        reportRuntimeError(formatErr(err));
+        throw err;
+      }
+    };
+    wrapped.__csWrapped = true;
+    return wrapped;
+  }
+
+  try {
+    var origAdd = EventTarget.prototype.addEventListener;
+    var origRemove = EventTarget.prototype.removeEventListener;
+    var listenerMap = typeof WeakMap === 'function' ? new WeakMap() : null;
+    EventTarget.prototype.addEventListener = function (type, listener, options) {
+      if (typeof listener === 'function') {
+        var w = listenerMap && listenerMap.get(listener);
+        if (!w) {
+          w = wrapCallback(listener);
+          if (listenerMap) listenerMap.set(listener, w);
+        }
+        return origAdd.call(this, type, w, options);
+      }
+      return origAdd.call(this, type, listener, options);
+    };
+    EventTarget.prototype.removeEventListener = function (type, listener, options) {
+      var w = typeof listener === 'function' && listenerMap ? listenerMap.get(listener) : null;
+      return origRemove.call(this, type, w || listener, options);
+    };
+    var origTimeout = window.setTimeout;
+    window.setTimeout = function (fn, delay) {
+      var args = Array.prototype.slice.call(arguments, 2);
+      return origTimeout.apply(window, [typeof fn === 'function' ? wrapCallback(fn) : fn, delay].concat(args));
+    };
+    var origInterval = window.setInterval;
+    window.setInterval = function (fn, delay) {
+      var args = Array.prototype.slice.call(arguments, 2);
+      return origInterval.apply(window, [typeof fn === 'function' ? wrapCallback(fn) : fn, delay].concat(args));
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      var origRaf = window.requestAnimationFrame;
+      window.requestAnimationFrame = function (fn) {
+        return origRaf.call(window, wrapCallback(fn));
+      };
+    }
+  } catch (e) {}
+
   window.addEventListener('error', function (ev) {
     var errObj = ev && ev.error;
-    var detail = (errObj && errObj.message) || (ev && ev.message) || '脚本运行出错';
+    var detail = (errObj && formatErr(errObj)) || (ev && ev.message) || '脚本运行出错';
     if (ev && ev.lineno) detail += ' (第 ' + ev.lineno + ' 行)';
     reportRuntimeError(detail);
   });
@@ -182,7 +246,26 @@ export function trialDocument(html: string) {
     `<script>
     (() => {
     let firstError = '';
-    const recordError = (msg) => { if (!firstError) firstError = String(msg || '脚本启动失败').slice(0, 260); };
+    const recordError = (msg) => {
+      const s = String(msg || '脚本启动失败').slice(0, 260);
+      if (!firstError || (/^Script error\.?$/i.test(firstError) && !/^Script error\.?$/i.test(s))) firstError = s;
+    };
+    const wrap = (fn) => typeof fn !== 'function' ? fn : function (...args) {
+      try { return fn.apply(this, args); } catch (err) {
+        recordError((err && err.name && err.name !== 'Error' ? err.name + ': ' : '') + ((err && err.message) || String(err)));
+        throw err;
+      }
+    };
+    try {
+      const oAdd = EventTarget.prototype.addEventListener;
+      EventTarget.prototype.addEventListener = function (t, fn, opt) { return oAdd.call(this, t, typeof fn === 'function' ? wrap(fn) : fn, opt); };
+      const oTo = window.setTimeout;
+      window.setTimeout = (fn, d, ...a) => oTo(typeof fn === 'function' ? wrap(fn) : fn, d, ...a);
+      if (window.requestAnimationFrame) {
+        const oRaf = window.requestAnimationFrame;
+        window.requestAnimationFrame = (fn) => oRaf(wrap(fn));
+      }
+    } catch {}
     addEventListener("error", (e) => {
       const m = (e && e.error && e.error.message) || (e && e.message) || '脚本语法或运行错误';
       recordError(e && e.lineno ? m + ' (第 ' + e.lineno + ' 行)' : m);

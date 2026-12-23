@@ -18,10 +18,12 @@ import {
   Trophy,
   Users,
   Vote,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
   awardTeacherBadge,
+  clearTeacherStudentError,
   deleteTeacherGalleryCard,
   deleteTeacherGalleryFeedback,
   deleteTeacherStudent,
@@ -30,6 +32,7 @@ import {
   fetchTeacherOverview,
   fetchTeacherStudentDetail,
   fetchTeacherStudentVersion,
+  fixTeacherStudentProject,
   publishTeacherStudentProject,
   reviewTeacherBadgeRequest,
   setTeacherAwardsStatus,
@@ -77,6 +80,8 @@ export function TeacherDashboard({ session }: { session: Session }) {
   const [lastUpdated, setLastUpdated] = useState(0);
   const [awardsBusy, setAwardsBusy] = useState(false);
   const [publishingStudentId, setPublishingStudentId] = useState('');
+  const [fixingStudentId, setFixingStudentId] = useState('');
+  const [inspectRuntimeError, setInspectRuntimeError] = useState('');
 
   // Direct badge award target student
   const [awardStudentId, setAwardStudentId] = useState('');
@@ -179,6 +184,7 @@ export function TeacherDashboard({ session }: { session: Session }) {
 
   async function openStudent(student: { studentId: string }) {
     setInspectLoading(true);
+    setInspectRuntimeError('');
     setError('');
     try {
       const detail = await fetchTeacherStudentDetail(student.studentId);
@@ -297,6 +303,58 @@ export function TeacherDashboard({ session }: { session: Session }) {
       setError(err instanceof Error ? err.message : '代发布失败，请稍后重试');
     } finally {
       setPublishingStudentId('');
+    }
+  }
+
+  async function handleFixStudentProject(
+    student: { studentId: string; studentName: string },
+    projectId: string,
+    versionId?: string,
+    errorDetail?: string,
+  ) {
+    if (fixingStudentId) return;
+    if (
+      !window.confirm(
+        `确定让 AI 帮 ${student.studentName} 一键修复这个报错作品吗？\n（将在保留原有玩法的基础上自动生成修复后的新版本，并清除红字报错提示，约需 15–30 秒）`,
+      )
+    ) {
+      return;
+    }
+    setFixingStudentId(student.studentId);
+    setError('');
+    try {
+      const res = await fixTeacherStudentProject(student.studentId, projectId, {
+        ...(versionId ? { versionId } : {}),
+        ...(errorDetail ? { errorDetail } : {}),
+      });
+      setInspectRuntimeError('');
+      if (inspecting?.studentId === student.studentId && res.student) {
+        setInspecting(res.student);
+        const updatedProj =
+          res.student.projects.find((p) => p.versions.some((v) => v.id === res.version.id)) || res.student.projects[0];
+        if (updatedProj) {
+          setActiveProjectId(updatedProj.id);
+          setActiveVersionId(res.version.id);
+          setReloadNonce((n) => n + 1);
+        }
+      }
+      setToast(`🛠️ 已帮 ${student.studentName} 生成修复版 V${res.version.versionNumber}，报错状态已清除！`);
+      await refresh(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'AI 自动修复失败，请重试');
+    } finally {
+      setFixingStudentId('');
+    }
+  }
+
+  async function handleClearStudentError(student: { studentId: string; studentName: string }) {
+    try {
+      await clearTeacherStudentError(student.studentId);
+      setInspectRuntimeError('');
+      setToast(`已清除 ${student.studentName} 的红字报错标记`);
+      await refresh(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '清除报错标记失败');
     }
   }
 
@@ -684,12 +742,25 @@ export function TeacherDashboard({ session }: { session: Session }) {
                             className={isLongText ? 'cursor-pointer rounded-lg p-0.5 transition hover:bg-slate-100/70' : ''}
                           >
                             {s.lastError ? (
-                              <div
-                                className={`whitespace-pre-wrap break-words font-medium leading-relaxed text-rose-600 ${
-                                  isExpanded ? '' : 'line-clamp-2'
-                                }`}
-                              >
-                                报错：{s.lastError}
+                              <div className="flex flex-wrap items-start justify-between gap-1">
+                                <div
+                                  className={`flex-1 whitespace-pre-wrap break-words font-medium leading-relaxed text-rose-600 ${
+                                    isExpanded ? '' : 'line-clamp-2'
+                                  }`}
+                                >
+                                  报错：{s.lastError}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleClearStudentError(s);
+                                  }}
+                                  className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                                  title="若试玩确认已正常，可手动清除该红字预警"
+                                >
+                                  清除红标
+                                </button>
                               </div>
                             ) : null}
                             <div
@@ -709,6 +780,16 @@ export function TeacherDashboard({ session }: { session: Session }) {
                         <td className="whitespace-nowrap px-4 py-3 align-top text-slate-400">{formatAgo(s.lastActiveAt)}</td>
                         <td className="whitespace-nowrap px-4 py-3 align-top text-right">
                           <div className="inline-flex items-center gap-1.5">
+                            {s.lastError && s.totalVersions > 0 && (
+                              <button
+                                disabled={Boolean(fixingStudentId)}
+                                onClick={() => void handleFixStudentProject(s, 'latest', undefined, s.lastError)}
+                                title={`调用 AI 一键帮 ${s.studentName} 修复报错并保存新版`}
+                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-40"
+                              >
+                                <Wrench className="h-3 w-3" /> {fixingStudentId === s.studentId ? '修复中…' : '帮 AI 修复'}
+                              </button>
+                            )}
                             {s.totalVersions > 0 && s.publishedCount === 0 && (
                               <button
                                 disabled={publishingStudentId === s.studentId}
@@ -1273,6 +1354,43 @@ export function TeacherDashboard({ session }: { session: Session }) {
               })}
             </div>
 
+            {/* 现场试玩/历史报错一键帮修条 */}
+            {(inspectRuntimeError || inspectingSummary?.lastError) && activeProject && activeVersion && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-5 py-2 text-xs text-rose-900">
+                <span className="flex items-center gap-1.5 font-medium">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
+                  {inspectRuntimeError
+                    ? `刚才试玩捕获报错：${inspectRuntimeError}`
+                    : `学生最近报错：${inspectingSummary?.lastError}`}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={Boolean(fixingStudentId)}
+                    onClick={() =>
+                      void handleFixStudentProject(
+                        inspecting,
+                        activeProject.id,
+                        activeVersion.id,
+                        inspectRuntimeError || inspectingSummary?.lastError,
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                  >
+                    <Wrench className="h-3.5 w-3.5" />
+                    {fixingStudentId === inspecting.studentId ? 'AI 正在修复中（约 20 秒）…' : '帮 TA 用 AI 修复'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleClearStudentError(inspecting)}
+                    className="rounded-lg px-2 py-1 text-rose-700 hover:bg-rose-100"
+                  >
+                    忽略红标
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
               <aside className="flex h-56 w-full flex-col overflow-y-auto border-b border-slate-200 bg-white p-4 lg:h-auto lg:w-80 lg:border-b-0 lg:border-r">
                 <div className="mb-3 text-xs font-bold text-slate-500">近期版本（点击切换试玩）</div>
@@ -1282,6 +1400,7 @@ export function TeacherDashboard({ session }: { session: Session }) {
                       key={v.id}
                       onClick={() => {
                         setActiveVersionId(v.id);
+                        setInspectRuntimeError('');
                         setReloadNonce((n) => n + 1);
                       }}
                       className={`w-full rounded-xl border p-3 text-left transition ${
@@ -1314,6 +1433,7 @@ export function TeacherDashboard({ session }: { session: Session }) {
                     playerName="老师演示"
                     deviceMode={deviceMode}
                     reloadNonce={reloadNonce}
+                    onRuntimeError={(msg) => setInspectRuntimeError(msg)}
                   />
                 ) : activeVersion ? (
                   <p className="text-sm text-slate-400">{versionLoadError || '正在载入该版本网页…'}</p>

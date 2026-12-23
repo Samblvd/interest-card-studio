@@ -1,5 +1,7 @@
 'use strict';
 
+const vm = require('node:vm');
+
 const coreRules = `你是初中科学营的互动网页与创意小游戏开发者。学生只需说想法，你直接做出上手就好玩的完整成品，不要求选模板或填问卷。
 【接住脑洞与选好形态】
 - 无论想法多天马行空、搞笑或跨界，都要认真接住，做出有画面、有梗、有互动彩蛋的活作品；遇到「我的世界/王者荣耀」这类宏大题材，不做空壳菜单，而是挑最爽的 1 个核心玩法做实做透。
@@ -220,6 +222,31 @@ function parsePatchBlocks(content) {
   return { hasPatches: true, truncated: false, blocks };
 }
 
+function checkJsSyntax(html) {
+  if (typeof html !== 'string') return null;
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  let match;
+  let idx = 0;
+  while ((match = re.exec(html)) !== null) {
+    const attrs = match[1] || '';
+    const typeMatch = attrs.match(/\btype\s*=\s*["']?([^"'\s>]+)/i);
+    if (typeMatch) {
+      const t = typeMatch[1].toLowerCase();
+      if (t !== 'text/javascript' && t !== 'application/javascript') continue;
+    }
+    idx += 1;
+    const body = match[2] || '';
+    if (!body.trim()) continue;
+    try {
+      new vm.Script(body);
+    } catch (err) {
+      const msg = err && err.message ? String(err.message) : '语法错误';
+      return `脚本 #${idx} 语法错误：${msg}`.slice(0, 180);
+    }
+  }
+  return null;
+}
+
 function inspectCard(raw, baseHtml) {
   if (typeof raw !== 'string') return { ok: false, reason: 'missing_html' };
   const content = raw.trim();
@@ -240,6 +267,8 @@ function inspectCard(raw, baseHtml) {
     }
     const finalHtml = patched.trim();
     if (!validCard(finalHtml)) return { ok: false, reason: 'invalid_html' };
+    const syntaxErr = checkJsSyntax(finalHtml);
+    if (syntaxErr) return { ok: false, reason: 'syntax_error', detail: syntaxErr };
 
     const { summary, nextSteps } = extractPreamble(content.slice(0, patchStart));
     const title = finalHtml.match(/<title>([^<>]+)<\/title>/i)?.[1].trim().slice(0, 40);
@@ -266,6 +295,8 @@ function inspectCard(raw, baseHtml) {
 
   const html = afterStart.slice(0, lastEnd).trim();
   if (!validCard(html)) return { ok: false, reason: 'invalid_html' };
+  const syntaxErr = checkJsSyntax(html);
+  if (syntaxErr) return { ok: false, reason: 'syntax_error', detail: syntaxErr };
 
   const { summary, nextSteps } = extractPreamble(content.slice(0, docStart));
   const title = html.match(/<title>([^<>]+)<\/title>/i)?.[1].trim().slice(0, 40);
@@ -368,4 +399,4 @@ function parseCritique(raw) {
   return items;
 }
 
-module.exports = { critiquePrompts, inspectCard, parseCard, parseCritique, prompts, stitchContinuation, validCard };
+module.exports = { checkJsSyntax, critiquePrompts, inspectCard, parseCard, parseCritique, prompts, stitchContinuation, validCard };

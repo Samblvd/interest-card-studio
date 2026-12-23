@@ -194,6 +194,24 @@ test('学生云端保存工作台与教师巡场看板权限隔离', async (t) =
   assert.equal(ovAfterPub.summary.publishedCount, 1);
   assert.equal(ovAfterPub.gallery.length, 1);
   assert.equal(ovAfterPub.students[0].publishedCount, 1);
+
+  // 学生出现运行报错时，教师可一键用 AI 帮修并生成新版（清除红标并同步展厅）
+  assert.equal((await call('workspace/error', { error: '试玩运行报错：TypeError: x is null' }, undefined, studentCtx)).status, 200);
+  assert.equal((await call('teacher/students/stu_1/projects/latest/fix', {}, undefined, studentCtx)).status, 403);
+  const fixRes = await call(
+    'teacher/students/stu_1/projects/latest/fix',
+    { errorDetail: 'TypeError: x is null' },
+    async () => ({ content: '本次变化：修复了空指针。\n```html\n' + html.replace('实验', '月球跳高修复版') + '\n```' }),
+    teacherCtx,
+  );
+  assert.equal(fixRes.status, 200);
+  const fixBody = await fixRes.json();
+  assert.equal(fixBody.version.versionNumber, 2);
+  assert.match(fixBody.version.summary, /老师协助修复/);
+  const ovAfterFix = await (await call('teacher/overview', undefined, undefined, teacherCtx)).json();
+  assert.equal(ovAfterFix.students[0].lastError, '');
+  assert.equal(ovAfterFix.students[0].consecutiveErrors, 0);
+  assert.equal(ovAfterFix.students[0].totalVersions, 2);
 });
 
 test('120 次迭代只留 5 版、展厅独立与 30 人并发突发 + SSE 拥堵自动重试', async (t) => {
@@ -608,6 +626,23 @@ test('精准补丁模式、截断自动续写与补丁未命中整页兜底', as
   assert.equal(fbRes.status, 200);
   assert.equal(fbCalls, 2);
   assert.equal((await fbRes.json()).title, '新版');
+
+  // 4. 服务端 vm.Script 静态语法预检拦截坏 JS 并自动触发整页重试修好
+  let synCalls = 0;
+  const synRes = await call(
+    'ai/generate',
+    { idea: '加特效', base: { id: 'v1', html } },
+    async () => {
+      synCalls += 1;
+      if (synCalls === 1) {
+        return { content: '本次变化：改脚本\n```html\n' + html.replace('let count=0', 'let count = {;') + '\n```' };
+      }
+      return { content: '本次变化：已修好语法。\n```html\n' + html.replace('let count=0', 'let count=1') + '\n```' };
+    },
+  );
+  assert.equal(synRes.status, 200);
+  assert.equal(synCalls, 2);
+  assert.match((await synRes.json()).html, /let count=1/);
 });
 
 test('旧环境没有 AbortSignal.any 时主动取消和超时仍可区分', async () => {

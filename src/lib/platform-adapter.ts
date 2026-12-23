@@ -26,7 +26,8 @@ export async function request<T>(
   signal?: AbortSignal,
   methodOverride?: 'GET' | 'POST' | 'DELETE',
 ): Promise<T> {
-  const timeoutMs = route === 'ai/generate' ? 125000 : route === 'ai/critique' ? 42000 : 18000;
+  const timeoutMs =
+    route === 'ai/generate' || /\/fix$/.test(route) ? 125000 : route === 'ai/critique' ? 42000 : 18000;
   const scope = createAbortScope(signal ? [signal] : [], timeoutMs);
   const method = methodOverride ?? (body === undefined ? 'GET' : 'POST');
   try {
@@ -159,6 +160,19 @@ export function publishTeacherStudentProject(
     'teacher/students/' + encodeURIComponent(studentId) + '/projects/' + encodeURIComponent(projectId) + '/publish',
     options || {},
   );
+}
+export function fixTeacherStudentProject(
+  studentId: string,
+  projectId: string,
+  options?: { versionId?: string; errorDetail?: string },
+) {
+  return request<{ ok: boolean; version: { id: string; versionNumber: number; title: string; summary: string; html: string }; student: TeacherStudentDetail; card?: GalleryCard }>(
+    'teacher/students/' + encodeURIComponent(studentId) + '/projects/' + encodeURIComponent(projectId) + '/fix',
+    options || {},
+  );
+}
+export function clearTeacherStudentError(studentId: string) {
+  return request<{ ok: boolean }>('teacher/students/' + encodeURIComponent(studentId) + '/clear-error', {});
 }
 export function deleteTeacherGalleryFeedback(cardId: string, fbId: string) {
   return request<{ feedback: GalleryFeedbackItem[] }>(
