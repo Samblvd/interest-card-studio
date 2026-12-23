@@ -20,7 +20,8 @@ function buildStudioBridgeScript(cardId: string, playerName: string): string {
   }
 
   window.addEventListener('error', function (ev) {
-    var detail = ev && ev.message ? ev.message : '脚本运行出错';
+    var errObj = ev && ev.error;
+    var detail = (errObj && errObj.message) || (ev && ev.message) || '脚本运行出错';
     if (ev && ev.lineno) detail += ' (第 ' + ev.lineno + ' 行)';
     reportRuntimeError(detail);
   });
@@ -183,7 +184,7 @@ export function trialDocument(html: string) {
     let firstError = '';
     const recordError = (msg) => { if (!firstError) firstError = String(msg || '脚本启动失败').slice(0, 260); };
     addEventListener("error", (e) => {
-      const m = e && e.message ? e.message : '脚本语法或运行错误';
+      const m = (e && e.error && e.error.message) || (e && e.message) || '脚本语法或运行错误';
       recordError(e && e.lineno ? m + ' (第 ' + e.lineno + ' 行)' : m);
     });
     addEventListener("unhandledrejection", (e) => {
