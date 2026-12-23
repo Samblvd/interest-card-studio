@@ -1146,7 +1146,7 @@ async function handleApplicationApi(input) {
     // 3. AI 生成与连续迭代（SSE 流式 + 瞬时拥堵自动退避重试 + 每人单飞保护）
     if (subPath === '/api/ai/generate' && method === 'POST') {
       const body = await readJsonBody(request, 2 * 1024 * 1024);
-      const inputPrompts = prompts(body);
+      const inputPrompts = prompts(body, { forceFullHtml: body.forceFullHtml === true });
       if (!inputPrompts) return json({ error: '请检查想法或当前版本。' }, 400);
 
       const inflightKey = `${storageRoot || 'local'}:${viewerKey}`;

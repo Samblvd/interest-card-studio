@@ -25,7 +25,30 @@ export class TrialFailedError extends Error {
   }
 }
 
+function checkInlineScriptSyntax(html: string): string | null {
+  const re = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+  let match: RegExpExecArray | null;
+  let index = 0;
+  while ((match = re.exec(html)) !== null) {
+    index += 1;
+    const code = match[1];
+    if (!code || !code.trim()) continue;
+    try {
+      // Parse-only check (never invokes the function); gives real SyntaxError details on iOS WebKit instead of opaque "Script error."
+      new Function(code);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return `脚本 #${index} 存在语法错误：${msg}`;
+    }
+  }
+  return null;
+}
+
 function trial(html: string, signal: AbortSignal) {
+  const syntaxError = checkInlineScriptSyntax(html);
+  if (syntaxError) {
+    return Promise.reject(new TrialFailedError(syntaxError, html));
+  }
   return new Promise<void>((resolve, reject) => {
     signal.throwIfAborted();
     const frame = document.createElement('iframe');
@@ -183,12 +206,14 @@ export async function generate(
   onProgress: (p: StreamProgress) => void,
   onChecking: () => void,
   runtimeError?: string,
+  forceFullHtml?: boolean,
 ) {
   const result = await requestStreamGenerate(
     {
       idea,
       base: base && { id: base.id, html: base.html },
       ...(runtimeError ? { runtimeError } : {}),
+      ...(forceFullHtml ? { forceFullHtml: true } : {}),
     },
     signal,
     onProgress,

@@ -737,9 +737,18 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     overrideIdea?: string;
     overrideBase?: { id: string; html: string };
     errorContext?: string;
+    forceFullHtml?: boolean;
   }) {
     const idea = (options?.overrideIdea ?? project.draft).trim();
-    if (generation.current || galleryPending || !idea || syncState === 'loading') return;
+    if (!idea) {
+      setNotice('请先在输入框写下你想修改的内容。');
+      return;
+    }
+    if (generation.current || galleryPending) return;
+    if (syncState === 'loading') {
+      setNotice('正在读取云端作品，请稍等 1 秒再点。');
+      return;
+    }
     const controller = new AbortController();
     generation.current = controller;
     setError('');
@@ -779,6 +788,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
         },
         () => setStage('正在沙箱试运行检查…'),
         options?.errorContext,
+        options?.forceFullHtml,
       );
       if (controller.signal.aborted) return;
       const curProj = projectsRef.current[0];
@@ -828,10 +838,15 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
 
   function autoFixTrialError() {
     if (!trialFixContext) return;
+    const detail =
+      trialFixContext.detail === 'Script error.'
+        ? '脚本启动时存在语法或运行时错误（请仔细检查所有变量声明、括号闭合与事件绑定，确保零报错启动）'
+        : trialFixContext.detail;
     void runGeneration({
       overrideIdea: `修复刚生成版本的启动错误，并完成原来的需求：${trialFixContext.idea}`,
       overrideBase: { id: version?.id || 'failed_trial', html: trialFixContext.failedHtml },
-      errorContext: trialFixContext.detail,
+      errorContext: detail,
+      forceFullHtml: true,
     });
   }
 
@@ -1046,6 +1061,10 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
         value={project.draft}
         placeholder={version ? '哪里想改？说清具体细节或现象，AI 会保留已有玩法来修改…' : '我想做一个…（说清主题 + 怎么操作 + 想看到什么变化）'}
         aria-label={version ? '修改建议' : '创作想法'}
+        onBlur={() => {
+          // 防止 iOS 微信 WebView 第三方输入法收起后 iframe 视口偏移导致底部按钮热区错位
+          setTimeout(() => window.scrollTo(0, 0), 60);
+        }}
         onChange={(e) => {
           patch({ draft: e.target.value });
           setError('');
@@ -1076,12 +1095,13 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
               : 'Enter 发送 · Shift + Enter 换行')}
         </span>
         {stage ? (
-          <button className="action" onClick={stop}>
+          <button type="button" className="action" onClick={stop}>
             <Square />
             停止
           </button>
         ) : (
           <button
+            type="button"
             className="action primary"
             onClick={() => void runGeneration()}
             disabled={!project.draft.trim() || galleryPending || syncState === 'loading'}
@@ -1098,8 +1118,9 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
           {trialFixContext && (
             <button
               type="button"
+              disabled={!!stage}
               onClick={autoFixTrialError}
-              className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800"
+              className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
             >
               <Wrench className="h-3.5 w-3.5" /> 让 AI 自动修复
             </button>
