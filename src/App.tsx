@@ -853,8 +853,9 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   function autoFixRuntimeError() {
     if (!runtimeError || !version) return;
     void runGeneration({
-      overrideIdea: '修复刚才试玩时触发的脚本报错，保留全部现有画面和玩法。',
+      overrideIdea: '彻底修复刚才试玩时触发的脚本报错，顺便精简整理代码结构，保留全部现有画面和玩法。',
       errorContext: runtimeError,
+      forceFullHtml: true,
     });
   }
 
@@ -1608,8 +1609,18 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
                     onClick={autoFixRuntimeError}
                     className="inline-flex items-center gap-1 rounded-lg bg-amber-700 px-3 py-1.5 font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
                   >
-                    <Wrench className="h-3.5 w-3.5" /> 让 AI 修复这个问题
+                    <Wrench className="h-3.5 w-3.5" /> 让 AI 彻底修复
                   </button>
+                  {version.parentId && project.versions.some((v) => v.id === version.parentId) && (
+                    <button
+                      type="button"
+                      disabled={!!stage}
+                      onClick={() => select(version.parentId!)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" /> 退回上一稳定版
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setRuntimeError('')}

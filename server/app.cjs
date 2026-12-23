@@ -1149,7 +1149,10 @@ async function handleApplicationApi(input) {
     // 3. AI 生成与连续迭代（SSE 流式 + 瞬时拥堵自动退避重试 + 每人单飞保护）
     if (subPath === '/api/ai/generate' && method === 'POST') {
       const body = await readJsonBody(request, 2 * 1024 * 1024);
-      const inputPrompts = prompts(body, { forceFullHtml: body.forceFullHtml === true });
+      const baseHtml = typeof body?.base?.html === 'string' ? body.base.html : undefined;
+      // 高频迭代防膨胀：当源码超过 24 KB（约 550+ 行）时，自动切入「保留玩法 + 整页代码瘦身」模式，防止越改越崩
+      const autoCompact = Boolean(baseHtml && Buffer.byteLength(baseHtml, 'utf8') >= 24 * 1024);
+      const inputPrompts = prompts(body, { forceFullHtml: body.forceFullHtml === true || autoCompact });
       if (!inputPrompts) return json({ error: '请检查想法或当前版本。' }, 400);
 
       const inflightKey = `${storageRoot || 'local'}:${viewerKey}`;
@@ -1160,8 +1163,6 @@ async function handleApplicationApi(input) {
       const ideaPreview = String(body.idea || '').trim().slice(0, 140);
       const wantsStream =
         body.stream === true || String(request.headers.get('accept') || '').includes('text/event-stream');
-
-      const baseHtml = typeof body?.base?.html === 'string' ? body.base.html : undefined;
       const CONTINUE_INSTRUCTION =
         '上一条输出被截断了。请紧接着上面的最后一个字符继续输出剩余代码，直到结束标记（</html> 或 >>>> REPLACE），不要重复已输出部分，不要加多余解释。';
 
