@@ -35,7 +35,12 @@ export async function request<T>(
     });
     const data = await result.json();
     if (!result.ok) {
-      const error = new Error(typeof data?.error === 'string' ? data.error : '请求失败，请稍后重试。');
+      const rawMsg = typeof data?.error === 'string' ? data.error : '请求失败，请稍后重试。';
+      const friendlyMsg =
+        result.status === 401 || /student_identity_required/i.test(rawMsg)
+          ? '学生登录状态已失效，请点击重新登录。'
+          : rawMsg;
+      const error = new Error(friendlyMsg);
       throw Object.assign(error, { status: result.status });
     }
     return data;

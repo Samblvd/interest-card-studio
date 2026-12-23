@@ -91,6 +91,9 @@ async function requestStreamGenerate(
         if (typeof errData?.error === 'string') message = errData.error;
         if (typeof errData?.reason === 'string') reason = errData.reason;
       } catch {}
+      if (res.status === 401 || /student_identity_required/i.test(message)) {
+        throw new GenerationError('学生登录状态已失效，请重新登录。', 'auth_required');
+      }
       throw new GenerationError(message, reason);
     }
 

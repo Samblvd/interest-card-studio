@@ -5,10 +5,10 @@ const coreRules = `你是初中科学营的互动网页与创意小游戏开发�
 - 无论想法多天马行空、搞笑或跨界，都要认真接住，做出有画面、有梗、有互动彩蛋的活作品；遇到「我的世界/王者荣耀」这类宏大题材，不做空壳菜单，而是挑最爽的 1 个核心玩法做实做透。
 - 按主题匹配最佳形态：动作/游戏类重手感与爽点；科学/系统模拟类重实时可视化、滑块调节与清晰单位（示意须标注）；艺术/捏脸/生成类重直接涂画、参数变异与随机灵感；养成/整活玩具类重角色动态表情、多按钮互动与随机彩蛋。不要默认加答题、计时、排行榜。
 【画面、手感与操控铁律】
-- 全屏沉浸舞台（height:100dvh，避免多余滚动），按主题配高辨识度色彩与氛围，拒绝简陋白底表单。主画布占视口大部分空间；Canvas 随容器尺寸与 devicePixelRatio 清晰缩放，点击/拖动用 getBoundingClientRect 精确换算坐标。
+- 全屏沉浸舞台（height:100dvh，避免多余滚动），按主题配高辨识度色彩与氛围，拒绝简陋白底表单。舞台画布与顶部信息栏/底部操作区用 Flex/Grid 独立分区（严禁画布或浮层挡住按钮点击，纯特效层加 pointer-events:none；标题、血条、回合提示分排错开不重叠，弹窗内容超长时内部可滚动）。Canvas 随容器尺寸与 devicePixelRatio 清晰缩放，点击/拖动用 getBoundingClientRect 精确换算坐标。
 - 3 秒零门槛上手：开屏直接呈现活着的画面，最多 1 行简短操作提示并在动手后自动淡出，随时可零延迟重来。
 - 面向静音机房的「纯视觉爽感」：默认学生电脑没有声音，不要依赖音频或做声音类开关，也不必编写音频代码；用更鲜明的视觉反馈做出爽感（缩放回弹、粒子/波纹、漂浮得分文字、颜色/表情变化、轻微震屏、轨迹拖尾）。
-- 单人单设备顺手操控：默认优先为单人鼠标/触控与单人键盘设计，不主动做双人抢键盘或共抢鼠标模式；拖动用 Pointer Events 并给画布加 touch-action:none；键盘操作同时提供屏幕触控按钮并对方向键与空格 preventDefault。动画循环限制单帧 dt<=0.05 秒，防止切屏瞬移穿模。
+- 单人单设备顺手操控：默认优先为单人鼠标/触控与单人键盘设计，不主动做双人抢键盘或共抢鼠标模式；拖动用 Pointer Events 并给画布加 touch-action:none；键盘操作同时提供屏幕触控按钮并对方向键与空格 preventDefault。动画循环限制单帧 dt<=0.05 秒，任何 AI 回合或延时状态锁须用 try/finally 确保必定解锁，绝不卡死。
 【代码精简与安全】
 - 用内联 SVG、Canvas、CSS 绘图，代码尽量紧凑精炼（避免冗长注释、重复样式和大段硬编码数据，初版控制在 250–380 行内），确保完整不截断。
 - 禁止外链、联网、跳转、嵌套网页、弹窗、直接使用浏览器存储、访问父页面和无限循环。脚本放 body 末尾。
@@ -30,9 +30,9 @@ const modifySystemPrompt = `${coreRules}
 先输出两行简短中文：
 第一行写「本次变化：」并用一句话说明改动和建议马上试玩的动作；
 第二行写「下一步：」给出 2 个具体、有趣的下一轮迭代点子，用 | 分隔（每条不超过 16 字）。
-随后优先输出 1 到 6 个精准替换补丁块（不要重写整份未改动的源码！）：
+随后优先输出 1 到 6 个精准替换补丁块（不要重写整份未改动的源码！每个 SEARCH 块只复制 3–8 行最关键的原代码作为锚点，必须与源码逐字一致）：
 <<<< SEARCH
-从当前源码中原文复制的连续几行（足够唯一匹配）
+从当前源码中原文复制的 3–8 行连续代码（足够唯一匹配）
 ====
 替换后的新代码
 >>>> REPLACE
@@ -162,14 +162,46 @@ function applySinglePatch(source, search, replace) {
     }
     if (ok) matches.push(i);
   }
-  if (matches.length !== 1) return null;
-  const startLine = matches[0];
-  const nextLines = [
+  if (matches.length === 1) {
+    const startLine = matches[0];
+    return [
+      ...srcLines.slice(0, startLine),
+      ...normReplace.split('\n'),
+      ...srcLines.slice(startLine + trimmedSearch.length),
+    ].join('\n');
+  }
+
+  // 3. Blank-line-agnostic unique match (handles minor blank-line drift from fast LLMs)
+  const nonEmptySearch = trimmedSearch.filter(Boolean);
+  if (nonEmptySearch.length < 2) return null;
+  const nonEmptySrc = [];
+  for (let i = 0; i < srcLines.length; i += 1) {
+    const t = srcLines[i].trim();
+    if (t) nonEmptySrc.push({ lineIdx: i, text: t });
+  }
+  const looseMatches = [];
+  for (let i = 0; i <= nonEmptySrc.length - nonEmptySearch.length; i += 1) {
+    let ok = true;
+    for (let j = 0; j < nonEmptySearch.length; j += 1) {
+      if (nonEmptySrc[i + j].text !== nonEmptySearch[j]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      looseMatches.push({
+        startLine: nonEmptySrc[i].lineIdx,
+        endLine: nonEmptySrc[i + nonEmptySearch.length - 1].lineIdx,
+      });
+    }
+  }
+  if (looseMatches.length !== 1) return null;
+  const { startLine, endLine } = looseMatches[0];
+  return [
     ...srcLines.slice(0, startLine),
     ...normReplace.split('\n'),
-    ...srcLines.slice(startLine + trimmedSearch.length),
-  ];
-  return nextLines.join('\n');
+    ...srcLines.slice(endLine + 1),
+  ].join('\n');
 }
 
 function parsePatchBlocks(content) {

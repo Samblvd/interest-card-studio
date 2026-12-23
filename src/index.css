@@ -14,7 +14,7 @@ button:focus-visible,.picker:focus-within { outline:3px solid #a5b4fc; outline-o
 .center-state { align-items:center; justify-content:center; gap:16px }
 .studio-head,.bar,.action,.brand,.composer-foot,.ideas { display:flex; align-items:center; gap:8px }
 .studio-head,.bar { background:white; border-bottom:1px solid var(--line); flex:none }
-.studio-head { padding:10px 3%; min-height:60px; gap:12px; flex-wrap:wrap }
+.studio-head { padding:8px 16px; min-height:54px; gap:6px; flex-wrap:wrap }
 .brand { font-weight:800; font-size:18px; letter-spacing:-.5px; margin-right:auto }
 .brand span { display:grid; place-items:center; width:31px; height:31px; border-radius:10px; background:var(--blue); color:white }
 .brand svg { width:19px }

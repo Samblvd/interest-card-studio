@@ -46,7 +46,7 @@ export const BADGE_CATALOG: BadgeDef[] = [
     name: '平行宇宙',
     category: 'start',
     desc: '切回任意旧版并分叉出一条新路线',
-    hint: '在左侧记录点一个旧版本，基于它改出新方向',
+    hint: '在左侧记录或顶部版本菜单切回旧版，基于它改出新方向',
   },
 
   // 2. 深度迭代
@@ -90,7 +90,7 @@ export const BADGE_CATALOG: BadgeDef[] = [
     name: '留档收藏家',
     category: 'craft',
     desc: '给满意的版本点星标，并下载网页备份到本机',
-    hint: '点历史版本右下角 ⭐ 并点击一次「下载网页」',
+    hint: '在迭代记录给版本点 ⭐ 星标，并点一次「下载网页」',
   },
   {
     id: 'multi_creator',

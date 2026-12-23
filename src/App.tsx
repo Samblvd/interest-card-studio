@@ -930,6 +930,15 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
               <Wrench className="h-3.5 w-3.5" /> 让 AI 自动修复
             </button>
           )}
+          {!trialFixContext && errorReason === 'auth_required' && (
+            <button
+              type="button"
+              onClick={login}
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+            >
+              重新登录
+            </button>
+          )}
           {!trialFixContext && errorReason === 'truncated' && version && (
             <button
               type="button"
@@ -966,7 +975,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
         ) : (
           <>
             <label className="action picker">
-              我的作品（{projects.filter((p) => p.versions.length > 0 || p === project).length}）
+              作品 ({projects.filter((p) => p.versions.length > 0 || p === project).length})
               <ChevronDown />
               <select
                 value={project.id}
@@ -986,7 +995,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
               新建
             </button>
             <button className="action" disabled={!!stage || galleryPending} onClick={openGallery}>
-              {galleryPending ? '读取中…' : galleryCount > 0 ? `全班展厅 (${galleryCount})` : '全班展厅'}
+              {galleryPending ? '读取中…' : galleryCount > 0 ? `展厅 (${galleryCount})` : '展厅'}
             </button>
           </>
         )}
@@ -1000,15 +1009,15 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
           徽章 {unlockedBadges.size}/{BADGE_CATALOG.length}
         </button>
         <span
-          className="hidden items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs text-slate-500 sm:inline-flex"
+          className="hidden items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-xs text-slate-500 lg:inline-flex"
           title={syncState === 'saved' ? '作品已同步到云端，正在输入的草稿仅保存在本机' : '保存状态'}
         >
           {syncState === 'offline' ? <CloudOff className="h-3.5 w-3.5 text-amber-600" /> : <Cloud className="h-3.5 w-3.5 text-emerald-600" />}
-          {syncState === 'loading' ? '读取云端…' : syncState === 'saving' ? '正在同步…' : syncState === 'saved' ? '云端已保存' : '未同步'}
+          {syncState === 'loading' ? '读取中…' : syncState === 'saving' ? '同步中…' : syncState === 'saved' ? '已保存' : '未同步'}
         </span>
         {session.hosted && session.role === 'student' && (
-          <button className="action account" onClick={login}>
-            学生登录 · {name} · 切换
+          <button className="action account" onClick={login} title="学生登录或切换身份" aria-label="学生登录或切换身份">
+            {name} · 切换
           </button>
         )}
       </header>
@@ -1036,26 +1045,30 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
           )}
         </div>
       )}
-      {notice && (
-        <div className="notice" role="status">
-          {notice}
+      {(notice || badgeToast) && (
+        <div className="pointer-events-none fixed left-1/2 top-16 z-60 flex -translate-x-1/2 flex-col items-center gap-2">
+          {badgeToast && (
+            <button
+              type="button"
+              onClick={() => {
+                setBadgeToast(null);
+                setBadgesOpen(true);
+              }}
+              className="pointer-events-auto flex items-center gap-2.5 rounded-2xl border border-amber-300 bg-gradient-to-r from-amber-50 via-white to-indigo-50 px-4 py-2.5 text-left shadow-xl transition hover:scale-[1.02]"
+            >
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-100 text-xl">{badgeToast.icon}</span>
+              <div>
+                <div className="text-xs font-bold text-amber-800">🏅 解锁新徽章 · {badgeToast.name}</div>
+                <div className="text-[11px] text-slate-600">{badgeToast.desc}</div>
+              </div>
+            </button>
+          )}
+          {notice && (
+            <div className="pointer-events-auto rounded-xl bg-[#222844] px-4 py-2 text-xs font-medium text-white shadow-lg" role="status">
+              {notice}
+            </div>
+          )}
         </div>
-      )}
-      {badgeToast && (
-        <button
-          type="button"
-          onClick={() => {
-            setBadgeToast(null);
-            setBadgesOpen(true);
-          }}
-          className="fixed left-1/2 top-16 z-60 flex -translate-x-1/2 items-center gap-2.5 rounded-2xl border border-amber-300 bg-gradient-to-r from-amber-50 via-white to-indigo-50 px-4 py-2.5 text-left shadow-xl transition hover:scale-[1.02]"
-        >
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-100 text-xl">{badgeToast.icon}</span>
-          <div>
-            <div className="text-xs font-bold text-amber-800">🏅 解锁新徽章 · {badgeToast.name}</div>
-            <div className="text-[11px] text-slate-600">{badgeToast.desc}</div>
-          </div>
-        </button>
       )}
       {peerAlert && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-4 py-2 text-xs text-indigo-900">
