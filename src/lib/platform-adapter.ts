@@ -11,8 +11,7 @@ import type {
 } from '../types';
 
 export function apiBase() {
-  const path = location.pathname.replace(/\/index\.html$/, '').replace(/\/$/, '');
-  return path + '/api/';
+  return '/api/';
 }
 
 export async function request<T>(
@@ -28,12 +27,10 @@ export async function request<T>(
       signal: scope.signal,
       cache: 'no-store',
       method,
-      ...(body === undefined
-        ? {}
-        : {
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-          }),
+      ...(body === undefined ? {} : {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
     });
     const data = await result.json();
     if (!result.ok) {
@@ -56,65 +53,48 @@ export async function request<T>(
 export function fetchWorkspace(signal?: AbortSignal) {
   return request<WorkspaceResponse>('workspace', undefined, signal);
 }
-
 export function saveWorkspace(projects: CardProject[], baseUpdatedAt: number, signal?: AbortSignal) {
   return request<{ ok: boolean; updatedAt: number }>('workspace', { projects, baseUpdatedAt }, signal);
 }
-
 export function fetchWorkspaceVersion(id: string, signal?: AbortSignal) {
   return request<{ id: string; html: string }>('workspace/version/' + encodeURIComponent(id), undefined, signal);
 }
-
 export function reportWorkspaceError(error: string, prompt?: string) {
   return request<{ ok: boolean }>('workspace/error', { error, prompt }).catch(() => ({ ok: false }));
 }
-
 export function fetchGalleryDetail(id: string) {
   return request<{ card: GalleryCard }>('gallery/' + encodeURIComponent(id));
 }
-
 export function submitGalleryFeedback(id: string, content: string) {
   return request<{ item: GalleryFeedbackItem; feedback: GalleryFeedbackItem[] }>(
-    'gallery/' + encodeURIComponent(id) + '/feedback',
-    { content },
+    'gallery/' + encodeURIComponent(id) + '/feedback', { content },
   );
 }
-
 export function toggleResolveFeedback(cardId: string, fbId: string) {
   return request<{ feedback: GalleryFeedbackItem[] }>(
-    'gallery/' + encodeURIComponent(cardId) + '/feedback/' + encodeURIComponent(fbId) + '/resolve',
-    {},
+    'gallery/' + encodeURIComponent(cardId) + '/feedback/' + encodeURIComponent(fbId) + '/resolve', {},
   );
 }
-
 export function fetchCardDb(id: string) {
   return request<CardDatabaseState>('cards/' + encodeURIComponent(id) + '/db');
 }
-
 export async function submitCardScore(id: string, entry: Omit<LeaderboardEntry, 'id' | 'createdAt'>) {
   return (await request<CardDatabaseState>('cards/' + encodeURIComponent(id) + '/scores', entry)).leaderboard;
 }
-
 export async function voteInCard(id: string, option: string) {
   return (await request<CardDatabaseState>('cards/' + encodeURIComponent(id) + '/votes', { option })).votes;
 }
-
 export function fetchTeacherOverview(signal?: AbortSignal) {
   return request<TeacherOverview>('teacher/overview', undefined, signal);
 }
-
 export function fetchTeacherStudentDetail(studentId: string, signal?: AbortSignal) {
   return request<TeacherStudentDetail>('teacher/students/' + encodeURIComponent(studentId), undefined, signal);
 }
-
 export function fetchTeacherStudentVersion(studentId: string, versionId: string, signal?: AbortSignal) {
   return request<{ id: string; html: string }>(
-    'teacher/students/' + encodeURIComponent(studentId) + '/versions/' + encodeURIComponent(versionId),
-    undefined,
-    signal,
+    'teacher/students/' + encodeURIComponent(studentId) + '/versions/' + encodeURIComponent(versionId), undefined, signal,
   );
 }
-
 export function deleteTeacherGalleryCard(cardId: string) {
   return request<{ cards: GalleryCard[] }>('teacher/gallery/' + encodeURIComponent(cardId), undefined, undefined, 'DELETE');
 }

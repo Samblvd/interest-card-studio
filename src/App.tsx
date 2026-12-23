@@ -1,69 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  ArrowUp,
-  ChartNoAxesColumn,
-  Check,
-  ChevronDown,
-  Cloud,
-  CloudOff,
-  Download,
-  GalleryHorizontalEnd,
-  GitBranch,
-  History,
-  Maximize2,
-  MessageCircle,
-  MessageSquare,
-  Minimize2,
-  Monitor,
-  Plus,
-  RotateCcw,
-  Send,
-  Shuffle,
-  Smartphone,
-  Sparkles,
-  Square,
-  Star,
-  Undo2,
-  Wrench,
+  AlertTriangle, ArrowUp, ChartNoAxesColumn, Check, ChevronDown, Cloud, CloudOff,
+  Download, GalleryHorizontalEnd, GitBranch, History, Maximize2, MessageCircle,
+  MessageSquare, Minimize2, Monitor, Plus, RotateCcw, Send, Shuffle, Smartphone,
+  Sparkles, Square, Star, Undo2, Wrench,
 } from 'lucide-react';
 import { CardPreviewFrame } from './components/CardPreviewFrame';
 import { GalleryView } from './components/GalleryView';
 import { CardDataModal, PublishModal } from './components/PublishModal';
 import { TeacherDashboard } from './components/TeacherDashboard';
 import {
-  apiBase,
-  fetchCardDb,
-  fetchWorkspace,
-  fetchWorkspaceVersion,
-  reportWorkspaceError,
-  request,
-  saveWorkspace,
-  toggleResolveFeedback,
+  apiBase, fetchCardDb, fetchWorkspace, fetchWorkspaceVersion, reportWorkspaceError,
+  request, saveWorkspace, toggleResolveFeedback,
 } from './lib/platform-adapter';
 import { generate, TrialFailedError } from './lib/ai-service';
 import { buildStandaloneHtmlFile } from './lib/card-sdk';
 import {
-  appendVersion,
-  compactProjects,
-  HISTORY_LIMIT,
-  current,
-  isValidProjectList,
-  loadProjects,
-  newProject,
-  retainRecent,
-  versionCount,
-  versionIds,
-  toggleStarVersion,
+  appendVersion, compactProjects, HISTORY_LIMIT, current, isValidProjectList, loadProjects,
+  newProject, retainRecent, versionCount, versionIds, toggleStarVersion,
 } from './lib/projects';
-import type {
-  CardDatabaseState,
-  CardProject,
-  GalleryCard,
-  GalleryFeedbackItem,
-  Session,
-  StreamProgress,
-} from './types';
+import type { CardDatabaseState, CardProject, GalleryCard, GalleryFeedbackItem, Session, StreamProgress } from './types';
 
 const IDEA_POOL = [
   { label: '⚽ 足球绕过人墙', prompt: '做一个任意球弧线实验：拖动调整踢球力度和旋转，让足球绕过人墙飞进球门，进球有欢呼和慢动作轨迹' },
@@ -86,22 +42,18 @@ const IDEA_POOL = [
   { label: '🏰 极简塔防沙盘', prompt: '做一个霓虹几何塔防小游戏：在路径旁放置激光塔、减速冰塔和范围炮塔，抵御一波波加速来袭的几何军团并升级炮塔' },
 ];
 
-function stageCapsules(versionCount: number): { label: string; template: string }[] {
-  if (versionCount <= 1) {
-    return [
-      { label: '✨ 加粒子和动效', template: '强化纯视觉爽感和反馈：在操作、碰撞或得分时加上粒子特效、漂浮数值、轨迹拖尾和轻微震屏' },
-      { label: '🎯 调顺手感', template: '优化一下操作手感：现在感觉【写哪里别扭/太难/太快】，希望能改成【想要的体验】' },
-      { label: '🎉 加一个惊喜彩蛋', template: '给作品加一个意想不到的趣味彩蛋或隐藏机制，比如【写一个你觉得好玩的点子】' },
-    ];
-  }
-  if (versionCount <= 3) {
-    return [
-      { label: '💥 加道具/连击/新机制', template: '增加一个让玩法更上头的新机制或道具（比如【加速/大招/连击倍率/随机事件】），并配清楚的图标提示' },
-      { label: '🧪 参数实验室', template: '加一个参数实验室面板，可以用滑块调节【写1-2个参数，如重力/速度/数量】，标明单位并能一键重置' },
-      { label: '🧱 关卡编辑器', template: '加一个自定义关卡/场景编辑器，让我能自己摆放元素并立刻试玩和重置' },
-      { label: '🏆 全班排行榜', template: '在结算时接入全班排行榜，记录最高分并展示前 10 名' },
-    ];
-  }
+function stageCapsules(count: number): { label: string; template: string }[] {
+  if (count <= 1) return [
+    { label: '✨ 加粒子和动效', template: '强化纯视觉爽感和反馈：在操作、碰撞或得分时加上粒子特效、漂浮数值、轨迹拖尾和轻微震屏' },
+    { label: '🎯 调顺手感', template: '优化一下操作手感：现在感觉【写哪里别扭/太难/太快】，希望能改成【想要的体验】' },
+    { label: '🎉 加一个惊喜彩蛋', template: '给作品加一个意想不到的趣味彩蛋或隐藏机制，比如【写一个你觉得好玩的点子】' },
+  ];
+  if (count <= 3) return [
+    { label: '💥 加道具/连击/新机制', template: '增加一个让玩法更上头的新机制或道具（比如【加速/大招/连击倍率/随机事件】），并配清楚的图标提示' },
+    { label: '🧪 参数实验室', template: '加一个参数实验室面板，可以用滑块调节【写1-2个参数，如重力/速度/数量】，标明单位并能一键重置' },
+    { label: '🧱 关卡编辑器', template: '加一个自定义关卡/场景编辑器，让我能自己摆放元素并立刻试玩和重置' },
+    { label: '🏆 全班排行榜', template: '在结算时接入全班排行榜，记录最高分并展示前 10 名' },
+  ];
   return [
     { label: '🎨 美术氛围大升级', template: '保持现有玩法不变，把整体美术风格升级成【如像素霓虹/手绘插画/深空科幻/复古游戏机】，让细节和动画更精致' },
     { label: '🔬 背后原理卡', template: '加一个可展开的「背后的原理」小卡片，用初二能看懂的话解释这里的科学规律或机制' },
@@ -109,84 +61,67 @@ function stageCapsules(versionCount: number): { label: string; template: string 
     { label: '⚡ 精简整理代码', template: '先帮我精简整理一下代码结构，保持全部已有玩法不变，并优化【你想改的细节】' },
   ];
 }
-
-const reason = (error: unknown) => (error instanceof Error ? error.message : '操作失败，请重试。');
-
+const reason = (error: unknown) => error instanceof Error ? error.message : '操作失败，请重试。';
 function login() {
-  window.frameElement?.dispatchEvent(new CustomEvent('rdfz:lesson-identity', { bubbles: true }));
+  window.parent.postMessage({ type: 'rdfz:lesson-identity' }, '*');
+}
+
+function AnonymousDraft() {
+  const storageKey = 'interest-card-studio:anonymous-draft';
+  const [draft, setDraft] = useState(() => {
+    try { return localStorage.getItem(storageKey) || ''; } catch { return ''; }
+  });
+  const [saveFailed, setSaveFailed] = useState(false);
+  function change(value: string) {
+    setDraft(value);
+    try { localStorage.setItem(storageKey, value); setSaveFailed(false); }
+    catch { setSaveFailed(true); }
+  }
+  return <>
+    <p className="text-sm text-slate-500">匿名草稿仅保存在本机；登录后的服务端记录分开保存，不会自动认领或上传匿名草稿。</p>
+    <textarea aria-label="匿名本地草稿" maxLength={6000} rows={4} value={draft}
+      onChange={(event) => change(event.target.value)} placeholder="可以先在这里记下创作想法，登录后再开始创作。"
+      className="w-full max-w-lg rounded-xl border border-slate-200 p-3 text-sm" />
+    {saveFailed && <p role="alert">本机存储不可用，请自行复制保留草稿。</p>}
+  </>;
 }
 
 export default function App() {
   const [session, setSession] = useState<Session>();
   const [failure, setFailure] = useState('');
   const [retry, setRetry] = useState(0);
-
   useEffect(() => {
     let controller: AbortController;
-    let snapshot: string | undefined;
     function refresh() {
       controller?.abort();
       controller = new AbortController();
       const signal = controller.signal;
       setFailure('');
       void request<Session>('session', undefined, signal)
-        .then((data) => {
-          if (!signal.aborted) setSession(data);
-        })
-        .catch((error) => {
-          if (!signal.aborted) setFailure(reason(error));
-        });
+        .then((data) => { if (!signal.aborted) setSession(data); })
+        .catch((error) => { if (!signal.aborted) setFailure(reason(error)); });
     }
-    function receive(e: MessageEvent) {
-      if (e.origin !== location.origin || e.source !== parent || e.data?.type !== 'rdfz:lesson-identity-changed') return;
-      const next = JSON.stringify(e.data.student ?? null);
-      if (next === snapshot) return;
+    function receive(event: MessageEvent) {
+      // Parent may have another origin. Its notification only triggers a fresh server request.
+      if (event.source !== window.parent || event.data?.type !== 'rdfz:lesson-identity-changed') return;
       setSession(undefined);
-      snapshot = next;
       refresh();
     }
     window.addEventListener('message', receive);
     refresh();
-    return () => {
-      controller.abort();
-      window.removeEventListener('message', receive);
-    };
+    return () => { controller.abort(); window.removeEventListener('message', receive); };
   }, [retry]);
-
-  if (failure) {
-    return (
-      <div className="center-state">
-        {failure}
-        <button className="action" onClick={() => setRetry((n) => n + 1)}>
-          重试
-        </button>
-      </div>
-    );
-  }
+  if (failure) return <div className="center-state">{failure}<button className="action" onClick={() => setRetry((n) => n + 1)}>重试</button></div>;
   if (!session) return <div className="center-state">正在打开工坊…</div>;
-  if (session.hosted && !session.authenticated) {
-    return (
-      <main className="center-state">
-        <Artwork />
-        <h1>兴趣卡工坊</h1>
-        <p className="text-sm text-slate-500">请先使用同学身份登录，作品与迭代历史会自动云端保存。</p>
-        <button className="action primary" onClick={login}>
-          学生登录
-        </button>
-        <button className="action" onClick={() => setRetry((n) => n + 1)}>
-          我已登录，重新检查
-        </button>
-      </main>
-    );
-  }
-
-  // 教师从平台「查看作答/结果」入口（/lesson/<id>/results）进入时展示巡场看板
-  if (session.role === 'teacher') {
-    return <TeacherDashboard session={session} />;
-  }
-
-  const key =
-    'studio:' + JSON.stringify([apiBase(), session.school, session.classId, session.dataMode, session.role, session.kind, session.id]);
+  if (session.hosted && !session.authenticated) return <main className="center-state">
+    <Artwork /><h1>兴趣卡工坊</h1>
+    <p className="text-sm text-slate-500">请使用平台身份登录，作品与迭代历史会自动云端保存。</p>
+    <AnonymousDraft />
+    <button className="action primary" onClick={login}>学生登录</button>
+    <button className="action" onClick={() => setRetry((n) => n + 1)}>我已登录，重新检查</button>
+  </main>;
+  if (session.role === 'teacher') return <TeacherDashboard session={session} />;
+  const key = 'studio:' + JSON.stringify([apiBase(), session.school, session.classId, session.dataMode, session.role, session.kind, session.id]);
   return <Workspace key={key} storageKey={key} session={session} />;
 }
 
@@ -197,14 +132,12 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   const [syncState, setSyncState] = useState<'loading' | 'saved' | 'saving' | 'offline'>('loading');
   const [feedbackByCard, setFeedbackByCard] = useState<Record<string, GalleryFeedbackItem[]>>({});
   const [showFeedbackPanel, setShowFeedbackPanel] = useState(false);
-
   const [stage, setStage] = useState('');
   const [streamProgress, setStreamProgress] = useState<StreamProgress | null>(null);
   const [error, setError] = useState('');
   const [trialFixContext, setTrialFixContext] = useState<{ detail: string; failedHtml: string; idea: string } | null>(null);
   const [runtimeError, setRuntimeError] = useState('');
   const [loadingVersionId, setLoadingVersionId] = useState('');
-
   const [nonce, setNonce] = useState(0);
   const [ideaPage, setIdeaPage] = useState(0);
   const [phone, setPhone] = useState(false);
@@ -217,34 +150,24 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   const [publishError, setPublishError] = useState('');
   const [notice, setNotice] = useState('');
   const [stats, setStats] = useState<CardDatabaseState>();
-
   const generation = useRef<AbortController | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const history = useRef<HTMLDivElement>(null);
   const projectsRef = useRef(projects);
   const sync = useRef({
-    base: saved.pendingBase ?? 0,
-    confirmed: new Set<string>(),
-    pending: saved.pendingBase !== undefined,
-    ready: false,
-    writing: false,
-    signal: undefined as AbortSignal | undefined,
+    base: saved.pendingBase ?? 0, confirmed: new Set<string>(), pending: saved.pendingBase !== undefined,
+    ready: false, writing: false, signal: undefined as AbortSignal | undefined,
   });
   const [syncError, setSyncError] = useState('');
   const [conflict, setConflict] = useState(false);
-
   const project = projects[0];
   const version = current(project);
   const number = (id?: string) => project.versions.find((v) => v.id === id)?.versionNumber ?? 0;
   const dbId = project.publishedGalleryId || project.id;
   const name = session.name || '本地玩家';
   const isOlderVersion = Boolean(version && project.versions.length > 1 && version.id !== project.versions.at(-1)?.id);
-
-  const projectFeedback = useMemo(() => {
-    if (!project.publishedGalleryId) return [];
-    return feedbackByCard[project.publishedGalleryId] || [];
-  }, [feedbackByCard, project.publishedGalleryId]);
-  const unresolvedFeedbackCount = projectFeedback.filter((f) => !f.resolved).length;
+  const projectFeedback = useMemo(() => project.publishedGalleryId ? feedbackByCard[project.publishedGalleryId] || [] : [], [feedbackByCard, project.publishedGalleryId]);
+  const unresolvedFeedbackCount = projectFeedback.filter((item) => !item.resolved).length;
 
   function cacheProjects() {
     if (saved.blocked) return;
@@ -254,12 +177,8 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
       const pendingBase = state.pending || state.writing ? state.base : undefined;
       localStorage.setItem(storageKey, JSON.stringify([{ ...first, pendingBase }, ...rest]));
       setSaveFailed(false);
-    } catch {
-      setSaveFailed(true);
-    }
+    } catch { setSaveFailed(true); }
   }
-
-  // One write at a time. Changes made during a save share the next snapshot.
   async function flushWorkspace() {
     const state = sync.current;
     if (!state.ready || state.writing || state.signal?.aborted) return;
@@ -288,17 +207,11 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
       if (!state.signal?.aborted) cacheProjects();
     }
   }
-
   function updateProjects(next: CardProject[], save = false) {
     projectsRef.current = next;
     setProjects(next);
-    if (save) {
-      sync.current.pending = true;
-      cacheProjects();
-      void flushWorkspace();
-    }
+    if (save) { sync.current.pending = true; cacheProjects(); void flushWorkspace(); }
   }
-
   async function restoreWorkspace(signal?: AbortSignal, useRemote = false) {
     const state = sync.current;
     const initial = projectsRef.current;
@@ -314,20 +227,14 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
       const remote = res.projects;
       const sameSelection = remote.length === local.length && remote.every((p, i) =>
         p.id === local[i].id && p.activeVersionId === local[i].activeVersionId &&
-        p.publishedGalleryId === local[i].publishedGalleryId &&
-        p.versions.length === local[i].versions.length &&
-        p.versions.every((v, j) => v.id === local[i].versions[j].id && !!v.starred === !!local[i].versions[j].starred),
-      );
+        p.publishedGalleryId === local[i].publishedGalleryId && p.versions.length === local[i].versions.length &&
+        p.versions.every((v, j) => v.id === local[i].versions[j].id && !!v.starred === !!local[i].versions[j].starred));
       if (sameSelection || (useRemote && local === initial && remote.length)) state.pending = false;
       state.ready = true;
       if (state.pending || (!remote.length && local.some((p) => p.versions.length))) {
         state.pending = true;
-        const changed = state.base !== (res.updatedAt || 0);
-        if (!changed) {
-          setConflict(false);
-          setSyncError('');
-          void flushWorkspace();
-          return;
+        if (state.base === (res.updatedAt || 0)) {
+          setConflict(false); setSyncError(''); void flushWorkspace(); return;
         }
         setConflict(true);
         setSyncError('云端和本机都有修改。请先下载本机作品备份。');
@@ -348,64 +255,38 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
       setSyncState('saved');
     } catch (err) {
       if (signal?.aborted) return;
-      setSyncError(reason(err));
-      setSyncState('offline');
+      setSyncError(reason(err)); setSyncState('offline');
     }
   }
-
   useEffect(() => {
     const controller = new AbortController();
     sync.current.signal = controller.signal;
     void restoreWorkspace(controller.signal);
     return () => controller.abort();
   }, []);
-
-  // Typing stays local. A completed version is cached immediately before its cloud request.
+  useEffect(() => { const timer = setTimeout(cacheProjects, 350); return () => clearTimeout(timer); }, [projects]);
   useEffect(() => {
-    const timer = setTimeout(cacheProjects, 350);
-    return () => clearTimeout(timer);
-  }, [projects]);
-
-  // 只在选中未缓存的版本时读取网页。
-  useEffect(() => {
-    if (!version || version.html) {
-      setLoadingVersionId('');
-      return;
-    }
+    if (!version || version.html) { setLoadingVersionId(''); return; }
     const targetId = version.id;
     const controller = new AbortController();
     setLoadingVersionId(targetId);
     void fetchWorkspaceVersion(targetId, controller.signal)
       .then((res) => {
         if (controller.signal.aborted) return;
-        updateProjects(
-          projectsRef.current.map((p) => ({
-            ...p,
-            versions: p.versions.map((v) => (v.id === targetId ? { ...v, html: res.html } : v)),
-          })),
-        );
+        updateProjects(projectsRef.current.map((p) => ({ ...p, versions: p.versions.map((v) => v.id === targetId ? { ...v, html: res.html } : v) })));
       })
-      .catch((err) => {
-        if (!controller.signal.aborted) setNotice(reason(err));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingVersionId('');
-      });
+      .catch((err) => { if (!controller.signal.aborted) setNotice(reason(err)); })
+      .finally(() => { if (!controller.signal.aborted) setLoadingVersionId(''); });
     return () => controller.abort();
   }, [version?.id, version?.html, nonce]);
-
   useEffect(() => () => generation.current?.abort(), []);
-  useEffect(() => {
-    history.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
-  }, [version, gallery]);
+  useEffect(() => { history.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' }); }, [version, gallery]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(''), 4000);
     return () => clearTimeout(timer);
   }, [notice]);
-  useEffect(() => {
-    setRuntimeError('');
-  }, [version?.id, nonce]);
+  useEffect(() => { setRuntimeError(''); }, [version?.id, nonce]);
 
   function patch(fields: Partial<CardProject>, syncCloud = false) {
     const [first, ...rest] = projectsRef.current;
@@ -413,122 +294,61 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     updateProjects([fields.activeVersionId ? retainRecent(changed) : changed, ...rest], syncCloud);
   }
   function stop() {
-    generation.current?.abort();
-    generation.current = null;
-    setStage('');
-    setStreamProgress(null);
+    generation.current?.abort(); generation.current = null; setStage(''); setStreamProgress(null);
   }
   function openProject(next: CardProject) {
-    stop();
-    setGallery(undefined);
-    setError('');
-    setTrialFixContext(null);
-    setRuntimeError('');
-    setExpanded(false);
-    setMobilePreview(false);
-    setShowFeedbackPanel(false);
+    stop(); setGallery(undefined); setError(''); setTrialFixContext(null); setRuntimeError('');
+    setExpanded(false); setMobilePreview(false); setShowFeedbackPanel(false);
     const rest = projectsRef.current.filter((p) => p.id !== next.id && (p.versions.length || p.draft));
-    if (rest.length >= 30) {
-      setNotice('最多保留 30 件作品，请继续修改已有作品。');
-      return;
-    }
+    if (rest.length >= 30) { setNotice('最多保留 30 件作品，请继续修改已有作品。'); return; }
     updateProjects([next, ...rest], true);
   }
   function select(id: string) {
-    if (id === version?.id) {
-      setMobilePreview(true);
-      return;
-    }
-    stop();
-    setError('');
-    setTrialFixContext(null);
-    setRuntimeError('');
-    patch({ activeVersionId: id }, true);
-    setMobilePreview(true);
+    if (id === version?.id) { setMobilePreview(true); return; }
+    stop(); setError(''); setTrialFixContext(null); setRuntimeError('');
+    patch({ activeVersionId: id }, true); setMobilePreview(true);
   }
-
   function fillPrompt(text: string) {
-    patch({ draft: text });
-    setError('');
-    setTrialFixContext(null);
+    patch({ draft: text }); setError(''); setTrialFixContext(null);
     requestAnimationFrame(() => {
-      const el = input.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(text.length, text.length);
-      }
+      const element = input.current;
+      if (element) { element.focus(); element.setSelectionRange(text.length, text.length); }
     });
   }
-
-  async function runGeneration(options?: {
-    overrideIdea?: string;
-    overrideBase?: { id: string; html: string };
-    errorContext?: string;
-  }) {
+  async function runGeneration(options?: { overrideIdea?: string; overrideBase?: { id: string; html: string }; errorContext?: string }) {
     const idea = (options?.overrideIdea ?? project.draft).trim();
     if (generation.current || galleryPending || !idea || syncState === 'loading') return;
     const controller = new AbortController();
     generation.current = controller;
-    setError('');
-    setTrialFixContext(null);
-    setRuntimeError('');
-    setExpanded(false);
+    setError(''); setTrialFixContext(null); setRuntimeError(''); setExpanded(false);
     setStreamProgress({ stage: 'thinking', chars: 0, summaryPreview: '' });
     setStage(version ? 'AI 正在思考修改方案…' : 'AI 正在构思第一版…');
-
     const baseVersion = options?.overrideBase
-      ? { id: options.overrideBase.id, html: options.overrideBase.html, title: '', summary: '', prompt: '' }
-      : version;
+      ? { id: options.overrideBase.id, html: options.overrideBase.html, title: '', summary: '', prompt: '' } : version;
     if (baseVersion && !baseVersion.html) {
       setError('当前版本正在从云端加载，请稍等 1 秒再点迭代。');
-      generation.current = null;
-      setStage('');
-      setStreamProgress(null);
-      return;
+      generation.current = null; setStage(''); setStreamProgress(null); return;
     }
-
     try {
-      const next = await generate(
-        idea,
-        baseVersion,
-        controller.signal,
-        (prog) => {
-          setStreamProgress(prog);
-          if (prog.stage === 'writing_summary') {
-            setStage('AI 正在说明改动…');
-          } else if (prog.stage === 'writing_code') {
-            const kb = (prog.chars / 1024).toFixed(1);
-            setStage(`AI 正在编写互动网页…（已生成 ${kb} KB）`);
-          } else if (prog.stage === 'validating') {
-            setStage('正在校验代码完整性…');
-          }
-        },
-        () => setStage('正在沙箱试运行检查…'),
-        options?.errorContext,
-      );
+      const next = await generate(idea, baseVersion, controller.signal, (progress) => {
+        setStreamProgress(progress);
+        if (progress.stage === 'writing_summary') setStage('AI 正在说明改动…');
+        else if (progress.stage === 'writing_code') setStage(`AI 正在编写互动网页…（已生成 ${(progress.chars / 1024).toFixed(1)} KB）`);
+        else if (progress.stage === 'validating') setStage('正在校验代码完整性…');
+      }, () => setStage('正在沙箱试运行检查…'), options?.errorContext);
       if (controller.signal.aborted) return;
-      const nextProjects = [appendVersion(projectsRef.current[0], next), ...projectsRef.current.slice(1)];
-      updateProjects(nextProjects, true);
+      updateProjects([appendVersion(projectsRef.current[0], next), ...projectsRef.current.slice(1)], true);
       setMobilePreview(true);
     } catch (err) {
       if (controller.signal.aborted) return;
       if (err instanceof TrialFailedError) {
-        setError(err.message);
-        setTrialFixContext({ detail: err.detail, failedHtml: err.failedHtml, idea });
+        setError(err.message); setTrialFixContext({ detail: err.detail, failedHtml: err.failedHtml, idea });
         void reportWorkspaceError('试运行报错：' + err.detail, idea);
-      } else {
-        const msg = reason(err);
-        setError(msg);
-      }
+      } else setError(reason(err));
     } finally {
-      if (controller === generation.current) {
-        generation.current = null;
-        setStage('');
-        setStreamProgress(null);
-      }
+      if (controller === generation.current) { generation.current = null; setStage(''); setStreamProgress(null); }
     }
   }
-
   function autoFixTrialError() {
     if (!trialFixContext) return;
     void runGeneration({
@@ -537,78 +357,40 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
       errorContext: trialFixContext.detail,
     });
   }
-
   function autoFixRuntimeError() {
     if (!runtimeError || !version) return;
-    void runGeneration({
-      overrideIdea: '修复刚才试玩时触发的脚本报错，保留全部现有画面和玩法。',
-      errorContext: runtimeError,
-    });
+    void runGeneration({ overrideIdea: '修复刚才试玩时触发的脚本报错，保留全部现有画面和玩法。', errorContext: runtimeError });
   }
-
   function download() {
     if (!version?.html) return;
     const file = new Blob([buildStandaloneHtmlFile(version.html, dbId)], { type: 'text/html;charset=utf-8' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(file);
     link.download = version.title.replace(/[\\/:*?"<>|]/g, '_') + '-V' + number(version.id) + '.html';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
-
   async function publish(fields: Pick<GalleryCard, 'title' | 'icon' | 'description'>) {
     if (publishing || !version?.html) return;
-    setPublishing(true);
-    setPublishError('');
+    setPublishing(true); setPublishError('');
     try {
-      const { card } = await request<{ card: GalleryCard }>('gallery', {
-        ...fields,
-        id: dbId,
-        html: version.html,
-        versionNumber: number(version.id),
-      });
-      patch(
-        {
-          publishedGalleryId: card.id,
-          publishedMeta: { title: fields.title, icon: fields.icon, description: fields.description },
-        },
-        true,
-      );
-      setModal(false);
-      setNotice('已发布到全班展厅，快去看看同学的作品吧！');
-    } catch (err) {
-      setPublishError(reason(err));
-    } finally {
-      setPublishing(false);
-    }
+      const { card } = await request<{ card: GalleryCard }>('gallery', { ...fields, id: dbId, html: version.html, versionNumber: number(version.id) });
+      patch({ publishedGalleryId: card.id, publishedMeta: { title: fields.title, icon: fields.icon, description: fields.description } }, true);
+      setModal(false); setNotice('已发布到全班展厅，快去看看同学的作品吧！');
+    } catch (err) { setPublishError(reason(err)); }
+    finally { setPublishing(false); }
   }
-
   async function openGallery() {
     setGalleryPending(true);
-    try {
-      const result = await request<{ cards: GalleryCard[] }>('gallery');
-      setGallery(result.cards);
-    } catch (err) {
-      setNotice(reason(err));
-    } finally {
-      setGalleryPending(false);
-    }
+    try { setGallery((await request<{ cards: GalleryCard[] }>('gallery')).cards); }
+    catch (err) { setNotice(reason(err)); }
+    finally { setGalleryPending(false); }
   }
-
   async function interact(id: string, action: 'like' | 'play') {
     try {
-      const result = await request<{ card?: GalleryCard; cards: GalleryCard[] }>(
-        'gallery/' + encodeURIComponent(id) + '/' + action,
-        {},
-      );
-      if (result.card) {
-        setGallery((cards) => cards?.map((c) => (c.id === id ? { ...c, ...result.card } : c)));
-      }
-    } catch (err) {
-      setNotice(reason(err));
-    }
+      const result = await request<{ card?: GalleryCard; cards: GalleryCard[] }>('gallery/' + encodeURIComponent(id) + '/' + action, {});
+      if (result.card) setGallery((cards) => cards?.map((card) => card.id === id ? { ...card, ...result.card } : card));
+    } catch (err) { setNotice(reason(err)); }
   }
-
   async function adoptFeedback(item: GalleryFeedbackItem) {
     const cardId = project.publishedGalleryId;
     fillPrompt(`同学（${item.authorName}）的改进建议：${item.content}。请帮我实现这个改进`);
@@ -620,489 +402,179 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
       } catch {}
     }
   }
-
   const total = versionCount(project);
   const pills = useMemo(() => stageCapsules(total), [total]);
   const aiNextSteps = version?.nextSteps || [];
-
-  const compose = (
-    <div className="composer">
-      {version && !stage && (
-        <div className="mb-2 flex flex-wrap gap-1.5">
-          {aiNextSteps.map((step) => (
-            <button
-              key={'ai-' + step}
-              type="button"
-              onClick={() => fillPrompt(step)}
-              className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100"
-            >
-              <Sparkles className="h-3 w-3" />
-              {step}
-            </button>
-          ))}
-          {pills.map((pill) => (
-            <button
-              key={pill.label}
-              type="button"
-              onClick={() => fillPrompt(pill.template)}
-              className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-indigo-300 hover:bg-white hover:text-indigo-700"
-            >
-              {pill.label}
-            </button>
-          ))}
-        </div>
-      )}
-
-      <textarea
-        ref={input}
-        rows={version ? 3 : 4}
-        maxLength={6000}
-        readOnly={!!stage}
-        value={project.draft}
-        placeholder={version ? '哪里想改？说清具体细节或现象，AI 会保留已有玩法来修改…' : '我想做一个…（说清主题 + 怎么操作 + 想看到什么变化）'}
-        aria-label={version ? '修改建议' : '创作想法'}
-        onChange={(e) => {
-          patch({ draft: e.target.value });
-          setError('');
-          setTrialFixContext(null);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-            e.preventDefault();
-            void runGeneration();
-          }
-        }}
-      />
-
-      {stage && streamProgress?.summaryPreview && (
-        <div className="mt-2 rounded-xl border border-indigo-100 bg-indigo-50/60 px-3 py-2 text-xs leading-relaxed text-indigo-900">
-          <span className="mr-1.5 font-semibold text-indigo-600">AI 思路：</span>
-          {streamProgress.summaryPreview}
-        </div>
-      )}
-
-      <div className="composer-foot">
-        <span role="status" className="truncate">
-          {stage ||
-            (version
-              ? isOlderVersion
-                ? `将从第 ${number(version.id)} 版分叉改出新版`
-                : `基于第 ${number(version.id)} 版继续迭代`
-              : 'Enter 发送 · Shift + Enter 换行')}
-        </span>
-        {stage ? (
-          <button className="action" onClick={stop}>
-            <Square />
-            停止
-          </button>
-        ) : (
-          <button
-            className="action primary"
-            onClick={() => void runGeneration()}
-            disabled={!project.draft.trim() || galleryPending || syncState === 'loading'}
-          >
-            {error ? '重试' : version ? '迭代新版' : '开始创作'}
-            <ArrowUp />
-          </button>
-        )}
-      </div>
-
-      {error && (
-        <div role="alert" className="problem mt-2 flex flex-wrap items-center justify-between gap-2">
-          <span className="flex-1 text-xs leading-relaxed">{error}</span>
-          {trialFixContext && (
-            <button
-              type="button"
-              onClick={autoFixTrialError}
-              className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800"
-            >
-              <Wrench className="h-3.5 w-3.5" /> 让 AI 自动修复
-            </button>
-          )}
-        </div>
-      )}
+  const compose = <div className="composer">
+    {version && !stage && <div className="mb-2 flex flex-wrap gap-1.5">
+      {aiNextSteps.map((step) => <button key={'ai-' + step} type="button" onClick={() => fillPrompt(step)}
+        className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100">
+        <Sparkles className="h-3 w-3" />{step}
+      </button>)}
+      {pills.map((pill) => <button key={pill.label} type="button" onClick={() => fillPrompt(pill.template)}
+        className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-indigo-300 hover:bg-white hover:text-indigo-700">{pill.label}</button>)}
+    </div>}
+    <textarea ref={input} rows={version ? 3 : 4} maxLength={6000} readOnly={!!stage} value={project.draft}
+      placeholder={version ? '哪里想改？说清具体细节或现象，AI 会保留已有玩法来修改…' : '我想做一个…（说清主题 + 怎么操作 + 想看到什么变化）'}
+      aria-label={version ? '修改建议' : '创作想法'}
+      onChange={(event) => { patch({ draft: event.target.value }); setError(''); setTrialFixContext(null); }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+          event.preventDefault(); void runGeneration();
+        }
+      }} />
+    {stage && streamProgress?.summaryPreview && <div className="mt-2 rounded-xl border border-indigo-100 bg-indigo-50/60 px-3 py-2 text-xs leading-relaxed text-indigo-900">
+      <span className="mr-1.5 font-semibold text-indigo-600">AI 思路：</span>{streamProgress.summaryPreview}
+    </div>}
+    <div className="composer-foot">
+      <span role="status" className="truncate">{stage || (version ? isOlderVersion ? `将从第 ${number(version.id)} 版分叉改出新版` : `基于第 ${number(version.id)} 版继续迭代` : 'Enter 发送 · Shift + Enter 换行')}</span>
+      {stage ? <button className="action" onClick={stop}><Square />停止</button> :
+        <button className="action primary" onClick={() => void runGeneration()} disabled={!project.draft.trim() || galleryPending || syncState === 'loading'}>
+          {error ? '重试' : version ? '迭代新版' : '开始创作'}<ArrowUp />
+        </button>}
     </div>
-  );
-
-  return (
-    <div className="studio-shell">
-      <header className="studio-head">
-        <div className="brand">
-          <span>
-            <GalleryHorizontalEnd />
-          </span>
-          兴趣卡工坊
+    {error && <div role="alert" className="problem mt-2 flex flex-wrap items-center justify-between gap-2">
+      <span className="flex-1 text-xs leading-relaxed">{error}</span>
+      {trialFixContext && <button type="button" onClick={autoFixTrialError} className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800"><Wrench className="h-3.5 w-3.5" />让 AI 自动修复</button>}
+    </div>}
+  </div>;
+  return <div className="studio-shell">
+    <header className="studio-head">
+      <div className="brand"><span><GalleryHorizontalEnd /></span>兴趣卡工坊</div>
+      {gallery ? <button className="action" onClick={() => setGallery(undefined)}>返回创作</button> : <>
+        <label className="action picker">我的作品（{projects.filter((p) => p.versions.length > 0 || p === project).length}）<ChevronDown />
+          <select value={project.id} aria-label="我的作品" onChange={(event) => openProject(projects.find((p) => p.id === event.target.value)!)}>
+            {projects.map((p) => <option key={p.id} value={p.id}>{current(p)?.title || p.draft.slice(0, 20) || '新作品'}{p.versions.length ? `（V${current(p)?.versionNumber}）` : ''}</option>)}
+          </select>
+        </label>
+        <button className="action" onClick={() => openProject(newProject())}><Plus />新建</button>
+        <button className="action" disabled={!!stage || galleryPending} onClick={openGallery}>{galleryPending ? '读取中…' : '全班展厅'}</button>
+      </>}
+      <span className="hidden items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs text-slate-500 sm:inline-flex" title={syncState === 'saved' ? '作品已同步到云端，正在输入的草稿仅保存在本机' : '保存状态'}>
+        {syncState === 'offline' ? <CloudOff className="h-3.5 w-3.5 text-amber-600" /> : <Cloud className="h-3.5 w-3.5 text-emerald-600" />}
+        {syncState === 'loading' ? '读取云端…' : syncState === 'saving' ? '正在同步…' : syncState === 'saved' ? '云端已保存' : '未同步'}
+      </span>
+      {session.hosted && session.role === 'student' && <button className="action account" onClick={login}>学生登录 · {name} · 切换</button>}
+    </header>
+    {session.hosted && <p className="px-4 py-1 text-xs text-slate-500">匿名本地草稿与已登录服务端记录分开保存，不自动认领；输入中的草稿仅保存在当前身份的本机缓存。</p>}
+    {syncState === 'offline' && <div className="problem" role="alert">
+      {syncError} {saveFailed && '本机也未能保存，请先下载网页备份。'}
+      {conflict && sync.current.ready ? <button className="action" disabled={!!stage} onClick={() => {
+        if (window.confirm('将用云端作品替换本机尚未同步的版本。已下载需要保留的网页吗？')) void restoreWorkspace(sync.current.signal, true);
+      }}>采用云端版本</button> : <button className="action" onClick={() => sync.current.ready ? void flushWorkspace() : void restoreWorkspace(sync.current.signal)}>{sync.current.ready ? '重试保存' : '重新读取'}</button>}
+    </div>}
+    {notice && <div className="notice" role="status">{notice}</div>}
+    {gallery ? <GalleryView cards={gallery} playerName={name} onToggleLike={(id) => interact(id, 'like')} onRecordPlay={(id) => interact(id, 'play')}
+      onRemixCard={(card) => openProject(newProject(card))}
+      onFeedbackAdded={(cardId, count) => setGallery((list) => list?.map((card) => card.id === cardId ? { ...card, feedbackCount: count } : card))} /> :
+      !version ? <main className="start"><div className="start-inner">
+        <Artwork /><h1>你想做一张什么样的兴趣卡？</h1>
+        <p>挑一个你真正感兴趣的话题，说出你的想法，和 AI 一起一版一版打磨成可玩的作品。</p>
+        {compose}
+        <p className="mt-3 text-xs text-slate-400">💡 好想法小公式：<strong>主题</strong> + <strong>玩家怎么操作</strong> + <strong>画面会有什么变化</strong></p>
+        <div className="ideas">
+          {IDEA_POOL.slice(ideaPage * 6, ideaPage * 6 + 6).map((item) => <button key={item.label} disabled={!!stage} onClick={() => fillPrompt(item.prompt)} title={item.prompt}>{item.label}</button>)}
+          <button type="button" disabled={!!stage} onClick={() => setIdeaPage((page) => (page + 1) % Math.ceil(IDEA_POOL.length / 6))}
+            className="inline-flex items-center gap-1 !border-indigo-200 !bg-indigo-50/70 !text-indigo-700 hover:!bg-indigo-100"><Shuffle className="h-3.5 w-3.5" />换一批脑洞</button>
         </div>
-        {gallery ? (
-          <button className="action" onClick={() => setGallery(undefined)}>
-            返回创作
-          </button>
-        ) : (
-          <>
-            <label className="action picker">
-              我的作品（{projects.filter((p) => p.versions.length > 0 || p === project).length}）
-              <ChevronDown />
-              <select
-                value={project.id}
-                aria-label="我的作品"
-                onChange={(e) => openProject(projects.find((p) => p.id === e.target.value)!)}
-              >
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {current(p)?.title || p.draft.slice(0, 20) || '新作品'}
-                    {p.versions.length ? `（V${current(p)?.versionNumber}）` : ''}
-                  </option>
-                ))}
+      </div></main> : <main className={'desk' + (expanded ? ' expanded' : '') + (mobilePreview ? ' show-preview' : '')}>
+        <aside className="dialogue">
+          <div className="bar"><History /><strong>累计 {total} 版 · 保留近 {HISTORY_LIMIT} 版</strong>
+            {projectFeedback.length > 0 && <button type="button" onClick={() => setShowFeedbackPanel((value) => !value)} className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">
+              <MessageSquare className="h-3.5 w-3.5" />同学建议 {unresolvedFeedbackCount > 0 ? `(${unresolvedFeedbackCount})` : `(${projectFeedback.length})`}
+            </button>}
+            <button className="action mobile" onClick={() => setMobilePreview(true)}>试玩</button>
+          </div>
+          {showFeedbackPanel && projectFeedback.length > 0 && <div className="max-h-56 overflow-y-auto border-b border-indigo-100 bg-indigo-50/40 p-3">
+            <div className="mb-2 flex items-center justify-between text-xs font-bold text-indigo-900"><span>展厅收到的同学改进建议</span><button className="text-slate-400 hover:text-slate-600" onClick={() => setShowFeedbackPanel(false)}>收起</button></div>
+            <div className="space-y-2">{projectFeedback.map((item) => <div key={item.id} className="rounded-xl border border-indigo-100 bg-white p-2.5 text-xs">
+              <div className="flex items-center justify-between text-[11px] text-slate-400"><span className="font-semibold text-slate-700">{item.authorName}</span>
+                {item.resolved && <span className="inline-flex items-center gap-0.5 text-emerald-600"><Check className="h-3 w-3" />已采纳</span>}
+              </div>
+              <p className="mt-1 text-slate-700">{item.content}</p>
+              <button type="button" onClick={() => void adoptFeedback(item)} className="mt-2 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700">采纳并带入输入框</button>
+            </div>)}</div>
+          </div>}
+          <div className="versions" ref={history}>{project.versions.map((item) => {
+            const parentNum = item.parentId ? number(item.parentId) : 0;
+            const isFork = Boolean(parentNum && parentNum + 1 !== number(item.id));
+            return <section key={item.id}>
+              <p className="bubble">{item.prompt}</p>
+              <div className="version-wrap" aria-current={item === version}>
+                <button className="version" aria-current={item === version} onClick={() => select(item.id)}>
+                  <div className="flex items-center justify-between gap-2">
+                    <b className="flex items-center gap-1.5">第 {item.versionNumber} 版
+                      {isFork && <span className="inline-flex items-center gap-0.5 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-600"><GitBranch className="h-3 w-3" />从第 {parentNum} 版分叉</span>}
+                    </b><small>{item === version ? '当前版本' : '切回此版'}</small>
+                  </div><p>{item.summary}</p>
+                </button>
+                <button type="button" title={item.starred ? '取消星标' : '星标不延长保留时间，长期保存请下载网页'} onClick={(event) => {
+                  event.stopPropagation();
+                  const [first, ...rest] = projectsRef.current;
+                  updateProjects([toggleStarVersion(first, item.id), ...rest], true);
+                }} className={`star-btn ${item.starred ? 'starred' : ''}`}><Star className={`h-3.5 w-3.5 ${item.starred ? 'fill-amber-400 text-amber-400' : ''}`} /></button>
+              </div>
+            </section>;
+          })}</div>
+          {compose}
+        </aside>
+        <section className="stage">
+          <div className="bar tools">
+            <button className="action mobile" onClick={() => setMobilePreview(false)}><MessageCircle />{stage ? '生成中' : error ? '重试' : '修改'}</button>
+            <strong title={version.title}>{version.title}</strong>
+            <label className="action picker">第 {number(version.id)} 版<ChevronDown />
+              <select aria-label="选择版本" value={version.id} onChange={(event) => select(event.target.value)}>
+                {project.versions.map((item) => <option key={item.id} value={item.id}>{item.starred ? '⭐ ' : ''}第 {item.versionNumber} 版 · {item.prompt.slice(0, 28)}</option>)}
               </select>
             </label>
-            <button className="action" onClick={() => openProject(newProject())}>
-              <Plus />
-              新建
-            </button>
-            <button className="action" disabled={!!stage || galleryPending} onClick={openGallery}>
-              {galleryPending ? '读取中…' : '全班展厅'}
-            </button>
-          </>
-        )}
-        <span
-          className="hidden items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs text-slate-500 sm:inline-flex"
-          title={syncState === 'saved' ? '作品已同步到云端，正在输入的草稿仅保存在本机' : '保存状态'}
-        >
-          {syncState === 'offline' ? <CloudOff className="h-3.5 w-3.5 text-amber-600" /> : <Cloud className="h-3.5 w-3.5 text-emerald-600" />}
-          {syncState === 'loading' ? '读取云端…' : syncState === 'saving' ? '正在同步…' : syncState === 'saved' ? '云端已保存' : '未同步'}
-        </span>
-        {session.hosted && session.role === 'student' && (
-          <button className="action account" onClick={login}>
-            {name} · 切换
-          </button>
-        )}
-      </header>
-
-      {syncState === 'offline' && (
-        <div className="problem" role="alert">
-          {syncError} {saveFailed && '本机也未能保存，请先下载网页备份。'}
-          {conflict && sync.current.ready ? (
-            <button className="action" disabled={!!stage} onClick={() => {
-              if (window.confirm('将用云端作品替换本机尚未同步的版本。已下载需要保留的网页吗？')) {
-                void restoreWorkspace(sync.current.signal, true);
-              }
-            }}>采用云端版本</button>
-          ) : (
-            <button className="action" onClick={() => sync.current.ready
-              ? void flushWorkspace()
-              : void restoreWorkspace(sync.current.signal)}>
-              {sync.current.ready ? '重试保存' : '重新读取'}
-            </button>
-          )}
-        </div>
-      )}
-      {notice && (
-        <div className="notice" role="status">
-          {notice}
-        </div>
-      )}
-
-      {gallery ? (
-        <GalleryView
-          cards={gallery}
-          playerName={name}
-          onToggleLike={(id) => interact(id, 'like')}
-          onRecordPlay={(id) => interact(id, 'play')}
-          onRemixCard={(card) => openProject(newProject(card))}
-          onFeedbackAdded={(cardId, count) => {
-            setGallery((list) => list?.map((c) => (c.id === cardId ? { ...c, feedbackCount: count } : c)));
-          }}
-        />
-      ) : !version ? (
-        <main className="start">
-          <div className="start-inner">
-            <Artwork />
-            <h1>你想做一张什么样的兴趣卡？</h1>
-            <p>挑一个你真正感兴趣的话题，说出你的想法，和 AI 一起一版一版打磨成可玩的作品。</p>
-            {compose}
-            <p className="mt-3 text-xs text-slate-400">
-              💡 好想法小公式：<strong>主题</strong> + <strong>玩家怎么操作</strong> + <strong>画面会有什么变化</strong>
-            </p>
-            <div className="ideas">
-              {IDEA_POOL.slice(ideaPage * 6, ideaPage * 6 + 6).map((item) => (
-                <button
-                  key={item.label}
-                  disabled={!!stage}
-                  onClick={() => fillPrompt(item.prompt)}
-                  title={item.prompt}
-                >
-                  {item.label}
-                </button>
-              ))}
-              <button
-                type="button"
-                disabled={!!stage}
-                onClick={() => setIdeaPage((p) => (p + 1) % Math.ceil(IDEA_POOL.length / 6))}
-                className="inline-flex items-center gap-1 !border-indigo-200 !bg-indigo-50/70 !text-indigo-700 hover:!bg-indigo-100"
-              >
-                <Shuffle className="h-3.5 w-3.5" /> 换一批脑洞
-              </button>
-            </div>
+            {version.parentId && <button className="action" title="切回上一版" onClick={() => select(version.parentId!)}><Undo2 /><span>上一版</span></button>}
+            <button className="action" title="重新试玩" onClick={() => setNonce((value) => value + 1)}><RotateCcw /><span>重玩</span></button>
+            <button className="action wide-only" title={phone ? '电脑预览' : '手机预览'} onClick={() => setPhone(!phone)}>{phone ? <Monitor /> : <Smartphone />}</button>
+            <button className="action wide-only" title={expanded ? '退出放大' : '放大试玩'} onClick={() => setExpanded(!expanded)}>{expanded ? <Minimize2 /> : <Maximize2 />}</button>
           </div>
-        </main>
-      ) : (
-        <main className={'desk' + (expanded ? ' expanded' : '') + (mobilePreview ? ' show-preview' : '')}>
-          <aside className="dialogue">
-            <div className="bar">
-              <History />
-              <strong>累计 {total} 版 · 保留近 {HISTORY_LIMIT} 版</strong>
-              {projectFeedback.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowFeedbackPanel((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
-                >
-                  <MessageSquare className="h-3.5 w-3.5" />
-                  同学建议 {unresolvedFeedbackCount > 0 ? `(${unresolvedFeedbackCount})` : `(${projectFeedback.length})`}
-                </button>
-              )}
-              <button className="action mobile" onClick={() => setMobilePreview(true)}>
-                试玩
-              </button>
+          <div className="playground relative">{version.html ?
+            <CardPreviewFrame key={version.id} html={version.html} cardId={dbId} deviceMode={phone ? 'phone' : 'desktop'} playerName={name} reloadNonce={nonce}
+              onRuntimeError={(message) => { setRuntimeError(message); void reportWorkspaceError('试玩运行报错：' + message, version.prompt); }} /> :
+            <div className="text-sm text-slate-400">{loadingVersionId === version.id ? `正在从云端载入第 ${number(version.id)} 版…` : <button className="action" onClick={() => setNonce((value) => value + 1)}>重新载入此版</button>}</div>}
+          </div>
+          {runtimeError && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+            <span className="flex items-center gap-1.5 font-medium"><AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />试玩时检测到报错：{runtimeError}</span>
+            <div className="flex items-center gap-2">
+              <button type="button" disabled={!!stage} onClick={autoFixRuntimeError} className="inline-flex items-center gap-1 rounded-lg bg-amber-700 px-3 py-1.5 font-semibold text-white hover:bg-amber-800 disabled:opacity-50"><Wrench className="h-3.5 w-3.5" />让 AI 修复这个问题</button>
+              <button type="button" onClick={() => setRuntimeError('')} className="rounded-lg px-2 py-1 text-amber-700 hover:bg-amber-100">忽略</button>
             </div>
-
-            {showFeedbackPanel && projectFeedback.length > 0 && (
-              <div className="max-h-56 overflow-y-auto border-b border-indigo-100 bg-indigo-50/40 p-3">
-                <div className="mb-2 flex items-center justify-between text-xs font-bold text-indigo-900">
-                  <span>展厅收到的同学改进建议</span>
-                  <button className="text-slate-400 hover:text-slate-600" onClick={() => setShowFeedbackPanel(false)}>
-                    收起
-                  </button>
-                </div>
-                <div className="space-y-2">
-                  {projectFeedback.map((fb) => (
-                    <div key={fb.id} className="rounded-xl border border-indigo-100 bg-white p-2.5 text-xs">
-                      <div className="flex items-center justify-between text-[11px] text-slate-400">
-                        <span className="font-semibold text-slate-700">{fb.authorName}</span>
-                        {fb.resolved && (
-                          <span className="inline-flex items-center gap-0.5 text-emerald-600">
-                            <Check className="h-3 w-3" /> 已采纳
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-1 text-slate-700">{fb.content}</p>
-                      <button
-                        type="button"
-                        onClick={() => void adoptFeedback(fb)}
-                        className="mt-2 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
-                      >
-                        采纳并带入输入框
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="versions" ref={history}>
-              {project.versions.map((v) => {
-                const parentNum = v.parentId ? number(v.parentId) : 0;
-                const isFork = Boolean(parentNum && parentNum + 1 !== number(v.id));
-                return (
-                  <section key={v.id}>
-                    <p className="bubble">{v.prompt}</p>
-                    <div className="version-wrap" aria-current={v === version}>
-                      <button className="version" aria-current={v === version} onClick={() => select(v.id)}>
-                        <div className="flex items-center justify-between gap-2">
-                          <b className="flex items-center gap-1.5">
-                            第 {v.versionNumber} 版
-                            {isFork && (
-                              <span className="inline-flex items-center gap-0.5 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-600">
-                                <GitBranch className="h-3 w-3" /> 从第 {parentNum} 版分叉
-                              </span>
-                            )}
-                          </b>
-                          <small>{v === version ? '当前版本' : '切回此版'}</small>
-                        </div>
-                        <p>{v.summary}</p>
-                      </button>
-                      <button
-                        type="button"
-                        title={v.starred ? '取消星标' : '星标不延长保留时间，长期保存请下载网页'}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const [first, ...rest] = projectsRef.current;
-                          updateProjects([toggleStarVersion(first, v.id), ...rest], true);
-                        }}
-                        className={`star-btn ${v.starred ? 'starred' : ''}`}
-                      >
-                        <Star className={`h-3.5 w-3.5 ${v.starred ? 'fill-amber-400 text-amber-400' : ''}`} />
-                      </button>
-                    </div>
-                  </section>
-                );
-              })}
-            </div>
-            {compose}
-          </aside>
-
-          <section className="stage">
-            <div className="bar tools">
-              <button className="action mobile" onClick={() => setMobilePreview(false)}>
-                <MessageCircle />
-                {stage ? '生成中' : error ? '重试' : '修改'}
-              </button>
-              <strong title={version.title}>{version.title}</strong>
-              <label className="action picker">
-                第 {number(version.id)} 版
-                <ChevronDown />
-                <select aria-label="选择版本" value={version.id} onChange={(e) => select(e.target.value)}>
-                  {project.versions.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.starred ? '⭐ ' : ''}第 {v.versionNumber} 版 · {v.prompt.slice(0, 28)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {version.parentId && (
-                <button className="action" title="切回上一版" onClick={() => select(version.parentId!)}>
-                  <Undo2 />
-                  <span>上一版</span>
-                </button>
-              )}
-              <button className="action" title="重新试玩" onClick={() => setNonce((n) => n + 1)}>
-                <RotateCcw />
-                <span>重玩</span>
-              </button>
-              <button
-                className="action wide-only"
-                title={phone ? '电脑预览' : '手机预览'}
-                onClick={() => setPhone(!phone)}
-              >
-                {phone ? <Monitor /> : <Smartphone />}
-              </button>
-              <button
-                className="action wide-only"
-                title={expanded ? '退出放大' : '放大试玩'}
-                onClick={() => setExpanded(!expanded)}
-              >
-                {expanded ? <Minimize2 /> : <Maximize2 />}
-              </button>
-            </div>
-
-            <div className="playground relative">
-              {version.html ? (
-                <CardPreviewFrame
-                  key={version.id}
-                  html={version.html}
-                  cardId={dbId}
-                  deviceMode={phone ? 'phone' : 'desktop'}
-                  playerName={name}
-                  reloadNonce={nonce}
-                  onRuntimeError={(msg) => {
-                    setRuntimeError(msg);
-                    void reportWorkspaceError('试玩运行报错：' + msg, version.prompt);
-                  }}
-                />
-              ) : (
-                <div className="text-sm text-slate-400">
-                  {loadingVersionId === version.id ? `正在从云端载入第 ${number(version.id)} 版…` : (
-                    <button className="action" onClick={() => setNonce((n) => n + 1)}>重新载入此版</button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {runtimeError && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
-                <span className="flex items-center gap-1.5 font-medium">
-                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-                  试玩时检测到报错：{runtimeError}
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={!!stage}
-                    onClick={autoFixRuntimeError}
-                    className="inline-flex items-center gap-1 rounded-lg bg-amber-700 px-3 py-1.5 font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
-                  >
-                    <Wrench className="h-3.5 w-3.5" /> 让 AI 修复这个问题
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRuntimeError('')}
-                    className="rounded-lg px-2 py-1 text-amber-700 hover:bg-amber-100"
-                  >
-                    忽略
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div className="bar delivery">
-              <button
-                className="action"
-                title="互动数据"
-                onClick={() => fetchCardDb(dbId).then(setStats).catch((e) => setNotice(reason(e)))}
-              >
-                <ChartNoAxesColumn />
-                数据
-              </button>
-              <button
-                className="action"
-                disabled={!!stage || !version.html}
-                onClick={() => {
-                  setModal(true);
-                  setPublishError('');
-                }}
-              >
-                <Send />
-                {project.publishedGalleryId ? '更新展厅' : '发布到展厅'}
-              </button>
-              <button className="action primary" disabled={!version.html} onClick={download}>
-                <Download />
-                下载网页
-              </button>
-            </div>
-          </section>
-
-          {modal && (
-            <PublishModal
-              open
-              initialTitle={project.publishedMeta?.title || version.title}
-              initialIcon={project.publishedMeta?.icon || '✨'}
-              initialDesc={project.publishedMeta?.description || ''}
-              versionNumber={number(version.id)}
-              busy={publishing}
-              error={publishError}
-              audience={session.dataMode === 'class' ? '本班同学' : '展厅访问者'}
-              onClose={() => {
-                if (!publishing) setModal(false);
-              }}
-              onConfirm={publish}
-            />
-          )}
-          {stats && <CardDataModal open cardTitle={version.title} dbState={stats} onClose={() => setStats(undefined)} />}
-        </main>
-      )}
-    </div>
-  );
+          </div>}
+          <div className="bar delivery">
+            <button className="action" title="互动数据" onClick={() => fetchCardDb(dbId).then(setStats).catch((err) => setNotice(reason(err)))}><ChartNoAxesColumn />数据</button>
+            <button className="action" disabled={!!stage || !version.html} onClick={() => { setModal(true); setPublishError(''); }}><Send />{project.publishedGalleryId ? '更新展厅' : '发布到展厅'}</button>
+            <button className="action primary" disabled={!version.html} onClick={download}><Download />下载网页</button>
+          </div>
+        </section>
+        {modal && <PublishModal open initialTitle={project.publishedMeta?.title || version.title} initialIcon={project.publishedMeta?.icon || '✨'} initialDesc={project.publishedMeta?.description || ''}
+          versionNumber={number(version.id)} busy={publishing} error={publishError} audience={session.dataMode === 'class' ? '本班同学' : '展厅访问者'}
+          onClose={() => { if (!publishing) setModal(false); }} onConfirm={publish} />}
+        {stats && <CardDataModal open cardTitle={version.title} dbState={stats} onClose={() => setStats(undefined)} />}
+      </main>}
+  </div>;
 }
 
 function Artwork() {
-  return (
-    <svg className="art" viewBox="0 0 216 130" fill="none" aria-hidden="true">
-      <g transform="rotate(-19 77 78)">
-        <rect x="38" y="31" width="73" height="89" rx="12" fill="#ff9366" stroke="#fff" strokeWidth="4" />
-        <circle cx="72" cy="69" r="18" stroke="#863a33" strokeWidth="3" />
-        <path d="M55 67h34M72 51q-18 18 0 36M72 51q18 18 0 36" stroke="#863a33" strokeWidth="2" />
-      </g>
-      <g transform="rotate(17 150 74)">
-        <rect x="111" y="25" width="73" height="93" rx="12" fill="#c1ee97" stroke="#fff" strokeWidth="4" />
-        <path d="M146 90q29-5 23-38-29 4-23 38Z" fill="#21806a" />
-        <path d="M139 98l22-35" stroke="#124f47" strokeWidth="3" />
-      </g>
-      <g transform="rotate(-4 108 62)">
-        <rect x="67" y="9" width="81" height="105" rx="13" fill="#4657e9" stroke="#fff" strokeWidth="4" />
-        <circle cx="108" cy="60" r="24" fill="#fff" />
-        <path d="m102 49 17 11-17 11z" fill="#4657e9" />
-      </g>
-      <path d="M26 23v18M17 32h18m150-23v14m-7-7h14" stroke="#4657e9" strokeWidth="4" strokeLinecap="round" />
-    </svg>
-  );
+  return <svg xmlns="http://www.w3.org/2000/svg" className="art" viewBox="0 0 216 130" fill="none" aria-hidden="true">
+    <g transform="rotate(-19 77 78)">
+      <rect x="38" y="31" width="73" height="89" rx="12" fill="#ff9366" stroke="#fff" strokeWidth="4" />
+      <circle cx="72" cy="69" r="18" stroke="#863a33" strokeWidth="3" />
+      <path d="M55 67h34M72 51q-18 18 0 36M72 51q18 18 0 36" stroke="#863a33" strokeWidth="2" />
+    </g>
+    <g transform="rotate(17 150 74)">
+      <rect x="111" y="25" width="73" height="93" rx="12" fill="#c1ee97" stroke="#fff" strokeWidth="4" />
+      <path d="M146 90q29-5 23-38-29 4-23 38Z" fill="#21806a" />
+      <path d="M139 98l22-35" stroke="#124f47" strokeWidth="3" />
+    </g>
+    <g transform="rotate(-4 108 62)">
+      <rect x="67" y="9" width="81" height="105" rx="13" fill="#4657e9" stroke="#fff" strokeWidth="4" />
+      <circle cx="108" cy="60" r="24" fill="#fff" />
+      <path d="m102 49 17 11-17 11z" fill="#4657e9" />
+    </g>
+    <path d="M26 23v18M17 32h18m150-23v14m-7-7h14" stroke="#4657e9" strokeWidth="4" strokeLinecap="round" />
+  </svg>;
 }
