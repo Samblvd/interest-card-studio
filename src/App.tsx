@@ -25,7 +25,10 @@ import {
   Sparkles,
   Square,
   Star,
+  Swords,
+  Trophy,
   Undo2,
+  Vote,
   Wrench,
 } from 'lucide-react';
 import { BadgeModal, EvolutionStrip } from './components/BadgeModal';
@@ -74,6 +77,7 @@ import type {
   BadgeRequestItem,
   CardDatabaseState,
   CardProject,
+  ClassEventItem,
   CritiqueItem,
   GalleryCard,
   GalleryFeedbackItem,
@@ -275,6 +279,10 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   const [mobilePreview, setMobilePreview] = useState(false);
   const [galleryPending, setGalleryPending] = useState(false);
   const [gallery, setGallery] = useState<GalleryCard[]>();
+  const [pendingGalleryCardId, setPendingGalleryCardId] = useState('');
+  const [awardsStatus, setAwardsStatus] = useState<'closed' | 'open' | 'revealed'>('closed');
+  const [dismissedAwardsBanner, setDismissedAwardsBanner] = useState('');
+  const [recordAlert, setRecordAlert] = useState<ClassEventItem | null>(null);
   const [modal, setModal] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [publishError, setPublishError] = useState('');
@@ -303,8 +311,9 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   const pulseBaselineRef = useRef<{
     initialized: boolean;
     feedbackIds: Set<string>;
+    eventIds: Set<string>;
     cardStats: Map<string, { likes: number; plays: number }>;
-  }>({ initialized: false, feedbackIds: new Set(), cardStats: new Map() });
+  }>({ initialized: false, feedbackIds: new Set(), eventIds: new Set(), cardStats: new Map() });
   const badgeInitRef = useRef(false);
   const celebratedBadgesRef = useRef<Set<string>>(new Set(badgeFlags.unlocked));
   const reportedBadgeCountRef = useRef(-1);
@@ -402,6 +411,12 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     return () => clearTimeout(timer);
   }, [peerAlert]);
 
+  useEffect(() => {
+    if (!recordAlert) return;
+    const timer = setTimeout(() => setRecordAlert(null), 10000);
+    return () => clearTimeout(timer);
+  }, [recordAlert]);
+
   // 30 秒静默轻量轮询（< 2 KB）：实时推送同学催更建议与展厅试玩动态
   useEffect(() => {
     let active = true;
@@ -415,13 +430,16 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
         setMySocialStats(res.myStats);
         if (Array.isArray(res.awardedBadges)) setAwardedBadges(res.awardedBadges);
         if (Array.isArray(res.badgeRequests)) setBadgeRequests(res.badgeRequests);
+        if (res.awardsStatus) setAwardsStatus(res.awardsStatus);
         if (Object.keys(res.feedbackByCard).length > 0) {
           setFeedbackByCard((prev) => ({ ...prev, ...res.feedbackByCard }));
         }
 
         const base = pulseBaselineRef.current;
         const currentFbIds = new Set<string>();
+        const currentEventIds = new Set<string>();
         let newestFb: { cardId: string; cardTitle: string; authorName: string; content: string } | null = null;
+        let newestRecord: ClassEventItem | null = null;
         const titleMap = new Map(res.myCards.map((c) => [c.id, c.title]));
 
         for (const [cardId, list] of Object.entries(res.feedbackByCard)) {
@@ -438,7 +456,21 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
           }
         }
 
+        for (const ev of res.classEvents || []) {
+          currentEventIds.add(ev.id);
+          if (
+            base.initialized &&
+            !base.eventIds.has(ev.id) &&
+            ev.type === 'record_broken' &&
+            !newestRecord &&
+            ev.playerId !== session.id
+          ) {
+            newestRecord = ev;
+          }
+        }
+
         if (base.initialized) {
+          if (newestRecord) setRecordAlert(newestRecord);
           if (newestFb) {
             setPeerAlert(newestFb);
           } else {
@@ -454,6 +486,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
 
         base.initialized = true;
         base.feedbackIds = currentFbIds;
+        base.eventIds = currentEventIds;
         base.cardStats = new Map(res.myCards.map((c) => [c.id, { likes: c.likes, plays: c.plays }]));
       } catch {}
     }
@@ -846,11 +879,12 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     }
   }
 
-  async function openGallery() {
+  async function openGallery(targetCardId?: string) {
     setGalleryPending(true);
     try {
       const result = await request<{ cards: GalleryCard[] }>('gallery');
       setGallery(result.cards);
+      if (targetCardId) setPendingGalleryCardId(targetCardId);
     } catch (err) {
       setNotice(reason(err));
     } finally {
@@ -1125,8 +1159,16 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
               <Plus />
               新建
             </button>
-            <button className="action" disabled={!!stage || galleryPending} onClick={openGallery}>
-              {galleryPending ? '读取中…' : galleryCount > 0 ? `展厅 (${galleryCount})` : '展厅'}
+            <button className="action" disabled={!!stage || galleryPending} onClick={() => void openGallery()}>
+              {galleryPending
+                ? '读取中…'
+                : awardsStatus === 'open'
+                  ? `🗳️ 展厅投票 (${galleryCount})`
+                  : awardsStatus === 'revealed'
+                    ? `🏆 展厅颁奖 (${galleryCount})`
+                    : galleryCount > 0
+                      ? `展厅 (${galleryCount})`
+                      : '展厅'}
             </button>
           </>
         )}
@@ -1203,6 +1245,64 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
           )}
         </div>
       )}
+      {recordAlert && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-gradient-to-r from-amber-50 via-orange-50 to-rose-50 px-4 py-2 text-xs text-amber-950">
+          <span className="flex items-center gap-1.5">
+            <Swords className="h-4 w-4 shrink-0 text-orange-600" />
+            <span>
+              🔥 <strong>{recordAlert.playerName}</strong> 刚以 <strong>{recordAlert.score} 分</strong> 刷新了
+              《{recordAlert.cardIcon} {recordAlert.cardTitle}》全班榜一
+              {recordAlert.prevPlayer && typeof recordAlert.prevScore === 'number'
+                ? `（超越 ${recordAlert.prevPlayer} 的 ${recordAlert.prevScore} 分）`
+                : '！'}
+            </span>
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!!stage || galleryPending}
+              onClick={() => {
+                const targetId = recordAlert.cardId;
+                setRecordAlert(null);
+                void openGallery(targetId);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-amber-600 to-orange-600 px-2.5 py-1 font-semibold text-white hover:from-amber-700 hover:to-orange-700 disabled:opacity-50"
+            >
+              ⚔️ 去抢榜一
+            </button>
+            <button type="button" onClick={() => setRecordAlert(null)} className="rounded-lg px-2 py-1 text-amber-700 hover:bg-amber-100">
+              知道了
+            </button>
+          </div>
+        </div>
+      )}
+      {!gallery && (awardsStatus === 'open' || awardsStatus === 'revealed') && dismissedAwardsBanner !== awardsStatus && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-gradient-to-r from-indigo-600 via-violet-600 to-amber-500 px-4 py-2 text-xs text-white">
+          <span className="flex items-center gap-1.5 font-semibold">
+            {awardsStatus === 'open' ? <Vote className="h-4 w-4 shrink-0" /> : <Trophy className="h-4 w-4 shrink-0" />}
+            {awardsStatus === 'open'
+              ? '🗳️ 老师已开启全班终场投票！每人 3 票，快去展厅支持你最喜欢的同学作品！'
+              : '🏆 全班终场颁奖台已揭晓！快去展厅看看谁拿下了三大奖项冠军！'}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!!stage || galleryPending}
+              onClick={() => void openGallery()}
+              className="rounded-lg bg-white px-2.5 py-1 font-bold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+            >
+              {awardsStatus === 'open' ? '立刻去投票' : '查看颁奖台'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissedAwardsBanner(awardsStatus)}
+              className="rounded-lg px-2 py-1 text-white/85 hover:bg-white/15"
+            >
+              收起
+            </button>
+          </div>
+        </div>
+      )}
       {peerAlert && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-4 py-2 text-xs text-indigo-900">
           <span className="flex items-center gap-1.5">
@@ -1233,6 +1333,9 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
           cards={gallery}
           playerName={name}
           currentUserId={session.id}
+          initialCardId={pendingGalleryCardId}
+          awardsStatusHint={awardsStatus}
+          onClearInitialCard={() => setPendingGalleryCardId('')}
           onToggleLike={(id) => interact(id, 'like')}
           onRecordPlay={(id) => interact(id, 'play')}
           onRemixCard={(card) => {
@@ -1242,6 +1345,21 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
           onFeedbackAdded={(cardId, count) => {
             setGallery((list) => list?.map((c) => (c.id === cardId ? { ...c, feedbackCount: count } : c)));
             setMySocialStats((prev) => ({ ...prev, feedbackGivenCount: prev.feedbackGivenCount + 1 }));
+          }}
+          onCardScoreUpdated={(cardId, info) => {
+            setGallery((list) =>
+              list?.map((c) =>
+                c.id === cardId
+                  ? {
+                      ...c,
+                      topScore: info.topScore,
+                      topPlayer: info.topPlayer,
+                      topPlayerId: info.topPlayerId,
+                      scoreCount: info.scoreCount,
+                    }
+                  : c,
+              ),
+            );
           }}
         />
       ) : !version ? (

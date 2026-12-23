@@ -628,6 +628,110 @@ function teacherBadgesPath(storageRoot) {
   return path.join(storageRoot, 'teacher-badges.json');
 }
 
+function classEventsPath(storageRoot) {
+  return path.join(storageRoot, 'class-events.json');
+}
+
+function classAwardsPath(storageRoot) {
+  return path.join(storageRoot, 'class-awards.json');
+}
+
+const AWARD_CATEGORIES = [
+  { key: 'best_playable', icon: '🎮', label: '最上头玩法', desc: '手感最顺、玩到停不下来' },
+  { key: 'wildest_idea', icon: '🤯', label: '最离谱脑洞', desc: '创意最炸裂、全场爆笑惊喜' },
+  { key: 'most_scientific', icon: '🔬', label: '最硬核科学', desc: '原理/物理模拟/参数设计最牛' },
+];
+const AWARD_CATEGORY_KEYS = new Set(AWARD_CATEGORIES.map((c) => c.key));
+
+async function readClassEvents(storageRoot) {
+  const list = await readJsonFile(classEventsPath(storageRoot), []);
+  return Array.isArray(list) ? list : [];
+}
+
+async function appendClassEvent(storageRoot, event) {
+  const file = classEventsPath(storageRoot);
+  return withFileLock(file, async () => {
+    const list = await readClassEvents(storageRoot);
+    const next = [event, ...list].slice(0, 30);
+    await writeJsonFileAtomic(file, next);
+    return next;
+  });
+}
+
+async function readClassAwards(storageRoot) {
+  const raw = await readJsonFile(classAwardsPath(storageRoot), null);
+  const status = raw?.status === 'open' || raw?.status === 'revealed' ? raw.status : 'closed';
+  const votes = raw && typeof raw.votes === 'object' && raw.votes ? raw.votes : {};
+  return {
+    status,
+    votes,
+    openedAt: Number(raw?.openedAt || 0),
+    revealedAt: Number(raw?.revealedAt || 0),
+  };
+}
+
+function buildAwardsSummary(awards, galleryIndex, viewerKey, isTeacher) {
+  const cardById = new Map(galleryIndex.map((c) => [c.id, c]));
+  const tally = {};
+  for (const cat of AWARD_CATEGORIES) tally[cat.key] = {};
+
+  const voterIds = new Set();
+  for (const [voterId, ballot] of Object.entries(awards.votes || {})) {
+    if (!ballot || typeof ballot !== 'object') continue;
+    let counted = false;
+    for (const cat of AWARD_CATEGORIES) {
+      const cid = ballot[cat.key];
+      if (typeof cid === 'string' && cardById.has(cid)) {
+        tally[cat.key][cid] = (tally[cat.key][cid] || 0) + 1;
+        counted = true;
+      }
+    }
+    if (counted) voterIds.add(voterId);
+  }
+
+  const winners = {};
+  for (const cat of AWARD_CATEGORIES) {
+    const entries = Object.entries(tally[cat.key])
+      .map(([cardId, count]) => {
+        const card = cardById.get(cardId);
+        return {
+          cardId,
+          title: card.title,
+          icon: card.icon,
+          authorName: card.authorName,
+          votes: count,
+          likes: card.likes,
+          plays: card.plays,
+        };
+      })
+      .sort((a, b) => b.votes - a.votes || b.likes - a.likes || b.plays - a.plays)
+      .slice(0, 5);
+    winners[cat.key] = entries;
+  }
+
+  const rawMy = viewerKey ? awards.votes[safeId(viewerKey)] : undefined;
+  const myVotes = {};
+  if (rawMy && typeof rawMy === 'object') {
+    for (const cat of AWARD_CATEGORIES) {
+      if (typeof rawMy[cat.key] === 'string' && cardById.has(rawMy[cat.key])) {
+        myVotes[cat.key] = rawMy[cat.key];
+      }
+    }
+  }
+
+  const exposeResults = isTeacher || awards.status === 'revealed';
+  return {
+    status: awards.status,
+    categories: AWARD_CATEGORIES,
+    totalVoters: voterIds.size,
+    myVotes,
+    tally: exposeResults || awards.status === 'open' ? tally : {},
+    winners: exposeResults ? winners : {},
+    openedAt: awards.openedAt,
+    revealedAt: awards.revealedAt,
+  };
+}
+
 const TEACHER_BADGE_IDS = new Set([
   'teacher_wild_idea',
   'teacher_best_playable',
@@ -660,6 +764,10 @@ function normalizeGalleryMeta(item) {
     likedBy,
     plays: Math.max(0, Number(item.plays || 0)),
     feedbackCount: Math.max(0, Number(item.feedbackCount || 0)),
+    topScore: typeof item.topScore === 'number' && Number.isFinite(item.topScore) ? item.topScore : undefined,
+    topPlayer: typeof item.topPlayer === 'string' && item.topPlayer ? item.topPlayer.slice(0, 24) : undefined,
+    topPlayerId: typeof item.topPlayerId === 'string' && item.topPlayerId ? item.topPlayerId : undefined,
+    scoreCount: Math.max(0, Number(item.scoreCount || 0)),
     publishedAt: Number(item.publishedAt || Date.now()),
   };
 }
@@ -678,6 +786,10 @@ function toPublicGalleryCard(meta, viewerId) {
     likedByMe,
     plays: meta.plays,
     feedbackCount: meta.feedbackCount || 0,
+    ...(typeof meta.topScore === 'number' ? { topScore: meta.topScore } : {}),
+    ...(meta.topPlayer ? { topPlayer: meta.topPlayer } : {}),
+    ...(meta.topPlayerId ? { topPlayerId: meta.topPlayerId } : {}),
+    scoreCount: meta.scoreCount || 0,
     publishedAt: meta.publishedAt,
   };
 }
@@ -878,20 +990,25 @@ async function handleApplicationApi(input) {
       return json({ ok: true });
     }
 
-    // 轻量 30 秒轮询心跳（< 2 KB，只读零锁）：实时推送同学建议、展厅人气与本人互动统计
+    // 轻量 30 秒轮询心跳（< 3 KB，只读零锁）：实时推送同学建议、全班破纪录战报、终场投票状态与本人互动统计
     if (subPath === '/api/pulse' && method === 'GET') {
       if (!storageRoot) {
         return json({
           galleryCount: 0,
           myCards: [],
           feedbackByCard: {},
-          myStats: { feedbackGivenCount: 0, feedbackAdoptedCount: 0 },
+          classEvents: [],
+          awardsStatus: 'closed',
+          myAwardVotes: {},
+          myStats: { feedbackGivenCount: 0, feedbackAdoptedCount: 0, peersPlayedCount: 0, peersLikedCount: 0 },
         });
       }
-      const [index, summaryMap, tb] = await Promise.all([
+      const [index, summaryMap, tb, events, awards] = await Promise.all([
         readGalleryIndex(storageRoot),
         readClassroomSummaryMap(storageRoot),
         readTeacherBadges(storageRoot),
+        readClassEvents(storageRoot),
+        readClassAwards(storageRoot),
       ]);
       const studentKey = safeId(viewerKey);
       const meSummary = summaryMap[studentKey] || {};
@@ -905,6 +1022,8 @@ async function handleApplicationApi(input) {
           plays: c.plays,
           feedbackCount: c.feedbackCount || 0,
           versionNumber: c.versionNumber,
+          ...(typeof c.topScore === 'number' ? { topScore: c.topScore } : {}),
+          ...(c.topPlayer ? { topPlayer: c.topPlayer } : {}),
         }));
 
       const feedbackByCard = {};
@@ -922,12 +1041,20 @@ async function handleApplicationApi(input) {
         .filter((r) => r.studentId === studentKey)
         .map((r) => ({ id: r.id, badgeId: r.badgeId, reason: r.reason, status: r.status, createdAt: r.createdAt }));
 
+      const myAwardVotes =
+        awards.votes && typeof awards.votes[studentKey] === 'object' && awards.votes[studentKey]
+          ? awards.votes[studentKey]
+          : {};
+
       return json({
         galleryCount: index.length,
         myCards,
         feedbackByCard,
         awardedBadges,
         badgeRequests,
+        classEvents: events.slice(0, 8),
+        awardsStatus: awards.status,
+        myAwardVotes,
         myStats: {
           feedbackGivenCount: Number(meSummary.feedbackGivenCount || 0),
           feedbackAdoptedCount: Number(meSummary.feedbackAdoptedCount || 0),
@@ -1362,6 +1489,10 @@ async function handleApplicationApi(input) {
           likedBy: existing ? existing.likedBy : [],
           plays: existing ? existing.plays : 0,
           feedbackCount: existing ? existing.feedbackCount : 0,
+          ...(typeof existing?.topScore === 'number' ? { topScore: existing.topScore } : {}),
+          ...(existing?.topPlayer ? { topPlayer: existing.topPlayer } : {}),
+          ...(existing?.topPlayerId ? { topPlayerId: existing.topPlayerId } : {}),
+          scoreCount: existing ? existing.scoreCount || 0 : 0,
           publishedAt: Date.now(),
         };
         await writeTextFileAtomic(htmlFile, htmlStr);
@@ -1553,24 +1684,95 @@ async function handleApplicationApi(input) {
 
       if (sub === 'scores' && method === 'POST') {
         const body = await readJsonBody(request);
-        const leaderboard = await withFileLock(dbFile, async () => {
+        const rawScore = Number(body.score);
+        if (!Number.isFinite(rawScore)) return json({ error: '无效的分数' }, 400);
+        const score = Math.round(rawScore * 100) / 100;
+        const playerName = actor.authenticated ? actor.name : String(body.playerName || '同学').slice(0, 24);
+        const playerKey = actor.authenticated && actor.id ? safeId(actor.id) : `name:${playerName}`;
+
+        const scoreResult = await withFileLock(dbFile, async () => {
           const db = await readJsonFile(dbFile, { leaderboard: [], votes: {} });
+          db.leaderboard = Array.isArray(db.leaderboard) ? db.leaderboard : [];
+          const prevTop = db.leaderboard[0]
+            ? { playerName: db.leaderboard[0].playerName, score: Number(db.leaderboard[0].score || 0) }
+            : null;
+
+          const existingIdx = db.leaderboard.findIndex(
+            (item) => (item.playerId && item.playerId === playerKey) || (!item.playerId && item.playerName === playerName),
+          );
+          let isPersonalBest = true;
           const entry = {
             id: `sc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            playerName: actor.authenticated ? actor.name : String(body.playerName || '同学').slice(0, 24),
-            score: Number(body.score || 0),
+            playerId: playerKey,
+            playerName,
+            score,
             group: body.group ? String(body.group).slice(0, 24) : undefined,
             label: body.label ? String(body.label).slice(0, 24) : undefined,
             createdAt: Date.now(),
           };
-          db.leaderboard = Array.isArray(db.leaderboard) ? db.leaderboard : [];
-          db.leaderboard.push(entry);
-          db.leaderboard.sort((a, b) => b.score - a.score || a.createdAt - b.createdAt);
+          if (existingIdx >= 0) {
+            if (score > Number(db.leaderboard[existingIdx].score || 0)) {
+              db.leaderboard[existingIdx] = entry;
+            } else {
+              isPersonalBest = false;
+            }
+          } else {
+            db.leaderboard.push(entry);
+          }
+
+          db.leaderboard.sort((a, b) => Number(b.score || 0) - Number(a.score || 0) || a.createdAt - b.createdAt);
           db.leaderboard = db.leaderboard.slice(0, 50);
           await writeJsonFileAtomic(dbFile, db);
-          return db.leaderboard;
+
+          const isNewRecord = score > 0 && (!prevTop || score > prevTop.score);
+          return { leaderboard: db.leaderboard, isNewRecord, isPersonalBest, prevTop };
         });
-        return json({ leaderboard });
+
+        // 同步榜一战绩到展厅索引，并在打破全班纪录时写入全班实时战报流
+        const leader = scoreResult.leaderboard[0];
+        if (leader) {
+          const indexFile = galleryIndexPath(storageRoot);
+          const matchedCard = await withFileLock(indexFile, async () => {
+            const list = await readGalleryIndex(storageRoot);
+            let hit = null;
+            const next = list.map((c) => {
+              if (c.id !== cardId) return c;
+              hit = {
+                ...c,
+                topScore: leader.score,
+                topPlayer: leader.playerName,
+                topPlayerId: leader.playerId,
+                scoreCount: scoreResult.leaderboard.length,
+              };
+              return hit;
+            });
+            if (hit) await writeJsonFileAtomic(indexFile, next);
+            return hit;
+          });
+
+          if (matchedCard && scoreResult.isNewRecord) {
+            await appendClassEvent(storageRoot, {
+              id: `ev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              type: 'record_broken',
+              cardId: matchedCard.id,
+              cardTitle: matchedCard.title,
+              cardIcon: matchedCard.icon,
+              playerName,
+              playerId: actor.id || playerKey,
+              score,
+              prevScore: scoreResult.prevTop?.score,
+              prevPlayer: scoreResult.prevTop?.playerName,
+              createdAt: Date.now(),
+            }).catch(() => {});
+          }
+        }
+
+        return json({
+          leaderboard: scoreResult.leaderboard,
+          isNewRecord: scoreResult.isNewRecord,
+          isPersonalBest: scoreResult.isPersonalBest,
+          prevTop: scoreResult.prevTop,
+        });
       }
 
       if (sub === 'votes' && method === 'POST') {
@@ -1587,6 +1789,51 @@ async function handleApplicationApi(input) {
       }
     }
 
+    // 5.5 终场全班投票颁奖台 API
+    if (subPath === '/api/awards' && method === 'GET') {
+      if (!storageRoot) {
+        return json({ status: 'closed', categories: AWARD_CATEGORIES, totalVoters: 0, myVotes: {}, tally: {}, winners: {} });
+      }
+      const [awards, index] = await Promise.all([readClassAwards(storageRoot), readGalleryIndex(storageRoot)]);
+      return json(buildAwardsSummary(awards, index, viewerKey, actor.role === 'teacher'));
+    }
+
+    if (subPath === '/api/awards/vote' && method === 'POST') {
+      if (!storageRoot) return json({ error: '服务未就绪' }, 400);
+      const body = await readJsonBody(request, 8 * 1024);
+      const category = String(body.category || '').trim();
+      const cardId = safeId(body.cardId);
+      if (!AWARD_CATEGORY_KEYS.has(category)) return json({ error: '无效的奖项类别' }, 400);
+      if (!cardId) return json({ error: '请选择要投票的作品' }, 400);
+
+      const index = await readGalleryIndex(storageRoot);
+      const targetCard = index.find((c) => c.id === cardId);
+      if (!targetCard) return json({ error: '该作品不存在或已下架' }, 404);
+      if (actor.id && targetCard.authorId && targetCard.authorId === actor.id) {
+        return json({ error: '不能给自己发布的展厅作品投票哦，去支持同学的作品吧！' }, 400);
+      }
+
+      const voterKey = safeId(viewerKey);
+      const awardsFile = classAwardsPath(storageRoot);
+      const updated = await withFileLock(awardsFile, async () => {
+        const awards = await readClassAwards(storageRoot);
+        if (awards.status !== 'open') return { error: '老师尚未开启终场投票，或投票已锁定揭晓。', status: 400 };
+        const prevBallot = awards.votes[voterKey] && typeof awards.votes[voterKey] === 'object' ? awards.votes[voterKey] : {};
+        // 再次点同一个作品可取消该票，点新作品则改投
+        const nextBallot = { ...prevBallot };
+        if (nextBallot[category] === cardId) {
+          delete nextBallot[category];
+        } else {
+          nextBallot[category] = cardId;
+        }
+        awards.votes[voterKey] = nextBallot;
+        await writeJsonFileAtomic(awardsFile, awards);
+        return { awards };
+      });
+      if (updated.error) return json({ error: updated.error }, updated.status || 400);
+      return json(buildAwardsSummary(updated.awards, index, viewerKey, actor.role === 'teacher'));
+    }
+
     // 6. 教师巡场看板 API（严格校验 context.teacher，学生端禁止访问）
     if (subPath.startsWith('/api/teacher/')) {
       if (actor.role !== 'teacher') {
@@ -1601,10 +1848,12 @@ async function handleApplicationApi(input) {
       }
 
       if (subPath === '/api/teacher/overview' && method === 'GET') {
-        const [summaryMap, galleryIndex, tb] = await Promise.all([
+        const [summaryMap, galleryIndex, tb, awards, events] = await Promise.all([
           readClassroomSummaryMap(storageRoot),
           readGalleryIndex(storageRoot),
           readTeacherBadges(storageRoot),
+          readClassAwards(storageRoot),
+          readClassEvents(storageRoot),
         ]);
         const now = Date.now();
         const students = Object.values(summaryMap && typeof summaryMap === 'object' ? summaryMap : []).map((s) => {
@@ -1635,6 +1884,8 @@ async function handleApplicationApi(input) {
           students,
           gallery: galleryIndex.map((c) => toPublicGalleryCard(c, viewerKey)),
           badgeRequests: tb.requests,
+          awards: buildAwardsSummary(awards, galleryIndex, viewerKey, true),
+          classEvents: events.slice(0, 15),
           summary: {
             totalStudents: students.length,
             activeCount,
@@ -1645,6 +1896,27 @@ async function handleApplicationApi(input) {
             pendingBadgeRequests,
           },
         });
+      }
+
+      // 教师控制终场全班投票状态（开启 / 揭晓颁奖台 / 关闭 / 清空重投）
+      if (subPath === '/api/teacher/awards/status' && method === 'POST') {
+        const body = await readJsonBody(request, 8 * 1024);
+        const nextStatus = body.status === 'open' || body.status === 'revealed' || body.status === 'closed' ? body.status : '';
+        if (!nextStatus) return json({ error: '无效的投票状态' }, 400);
+        const reset = body.reset === true;
+
+        const awardsFile = classAwardsPath(storageRoot);
+        const updatedAwards = await withFileLock(awardsFile, async () => {
+          const awards = await readClassAwards(storageRoot);
+          awards.status = nextStatus;
+          if (reset) awards.votes = {};
+          if (nextStatus === 'open') awards.openedAt = Date.now();
+          if (nextStatus === 'revealed') awards.revealedAt = Date.now();
+          await writeJsonFileAtomic(awardsFile, awards);
+          return awards;
+        });
+        const galleryIndex = await readGalleryIndex(storageRoot);
+        return json({ ok: true, awards: buildAwardsSummary(updatedAwards, galleryIndex, viewerKey, true) });
       }
 
       // 教师审批学生徽章申请（批准/暂缓）
@@ -1770,8 +2042,28 @@ async function handleApplicationApi(input) {
           [...removedGalleryIds].flatMap((cid) => [
             fs.rm(galleryHtmlPath(storageRoot, cid), { force: true }).catch(() => {}),
             fs.rm(galleryFeedbackPath(storageRoot, cid), { force: true }).catch(() => {}),
+            fs.rm(path.join(storageRoot, 'cards', `${cid}.json`), { force: true }).catch(() => {}),
           ]),
         );
+
+        // 清理该学生的投票与被删作品关联的战报/选票
+        await withFileLock(classAwardsPath(storageRoot), async () => {
+          const awards = await readClassAwards(storageRoot);
+          delete awards.votes[targetStudentId];
+          for (const ballot of Object.values(awards.votes)) {
+            if (!ballot || typeof ballot !== 'object') continue;
+            for (const key of Object.keys(ballot)) {
+              if (removedGalleryIds.has(ballot[key])) delete ballot[key];
+            }
+          }
+          await writeJsonFileAtomic(classAwardsPath(storageRoot), awards);
+        }).catch(() => {});
+
+        await withFileLock(classEventsPath(storageRoot), async () => {
+          const events = await readClassEvents(storageRoot);
+          const next = events.filter((e) => e.playerId !== targetStudentId && !removedGalleryIds.has(e.cardId));
+          await writeJsonFileAtomic(classEventsPath(storageRoot), next);
+        }).catch(() => {});
 
         return json({ ok: true, removedStudentId: targetStudentId, removedGalleryIds: [...removedGalleryIds] });
       }
@@ -1828,10 +2120,14 @@ async function handleApplicationApi(input) {
           ]);
         }
 
-        // 同步更新教师看板摘要
+        // 同步更新教师看板摘要（若该学生作品已删空，同步清零版数/最近提示词与报错，避免残留幽灵数据）
         const active = updatedRecord.projects[0];
         const activeVer = active?.versions?.find((v) => v.id === active.activeVersionId) || active?.versions?.at(-1);
         const publishedCardIds = [...new Set(updatedRecord.projects.map((p) => p.publishedGalleryId).filter(Boolean))];
+        const remainingVersions = updatedRecord.projects.reduce(
+          (sum, p) => sum + Math.max(0, Number(p.versions.at(-1)?.versionNumber || p.versions.length || 0)),
+          0,
+        );
         const st = await ensureSummaryLoaded(storageRoot);
         if (st.map[targetStudentId]) {
           st.map[targetStudentId] = {
@@ -1839,9 +2135,21 @@ async function handleApplicationApi(input) {
             projectCount: updatedRecord.projects.filter((p) => p.versions.length > 0 || p.draft.trim()).length,
             currentTitle: activeVer?.title || '',
             currentVersionCount: active?.versions.at(-1)?.versionNumber || 0,
+            totalVersions: remainingVersions,
             publishedCount: publishedCardIds.length,
             publishedCardIds,
-            ...(updatedRecord.projects.length === 0 ? { lastStatus: 'idle' } : {}),
+            ...(updatedRecord.projects.length === 0
+              ? {
+                  totalGenerations: 0,
+                  lastPrompt: '',
+                  lastError: '',
+                  consecutiveErrors: 0,
+                  lastStatus: 'idle',
+                }
+              : {
+                  lastPrompt: activeVer?.prompt || st.map[targetStudentId].lastPrompt || '',
+                  lastStatus: publishedCardIds.length > 0 ? 'published' : 'idle',
+                }),
           };
           st.dirty = true;
           await flushClassroomSummary(storageRoot);
@@ -1886,7 +2194,13 @@ async function handleApplicationApi(input) {
         await Promise.all([
           fs.rm(galleryHtmlPath(storageRoot, targetId), { force: true }).catch(() => {}),
           fs.rm(galleryFeedbackPath(storageRoot, targetId), { force: true }).catch(() => {}),
+          fs.rm(path.join(storageRoot, 'cards', `${targetId}.json`), { force: true }).catch(() => {}),
         ]);
+        await withFileLock(classEventsPath(storageRoot), async () => {
+          const events = await readClassEvents(storageRoot);
+          const next = events.filter((e) => e.cardId !== targetId);
+          await writeJsonFileAtomic(classEventsPath(storageRoot), next);
+        }).catch(() => {});
         if (removedCard?.authorId) {
           const authorKey = safeId(removedCard.authorId);
           const st = await ensureSummaryLoaded(storageRoot);

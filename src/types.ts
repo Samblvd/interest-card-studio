@@ -62,15 +62,71 @@ export interface GalleryCard {
   likes: number;
   likedByMe?: boolean;
   plays: number;
+  topScore?: number;
+  topPlayer?: string;
+  topPlayerId?: string;
+  scoreCount?: number;
   publishedAt: number;
 }
 
 export interface LeaderboardEntry {
   id: string;
+  playerId?: string;
   playerName: string;
   score: number;
   group?: string;
   label?: string;
+  createdAt: number;
+}
+
+export interface ScoreSubmitResult {
+  leaderboard: LeaderboardEntry[];
+  isNewRecord?: boolean;
+  isPersonalBest?: boolean;
+  prevTop?: { playerName: string; score: number } | null;
+}
+
+export type AwardCategoryKey = 'best_playable' | 'wildest_idea' | 'most_scientific';
+
+export interface AwardCategoryDef {
+  key: AwardCategoryKey;
+  icon: string;
+  label: string;
+  desc: string;
+}
+
+export interface AwardPodiumEntry {
+  cardId: string;
+  title: string;
+  icon: string;
+  authorName: string;
+  votes: number;
+  likes: number;
+  plays: number;
+}
+
+export interface ClassAwardsState {
+  status: 'closed' | 'open' | 'revealed';
+  categories: AwardCategoryDef[];
+  totalVoters: number;
+  myVotes: Partial<Record<AwardCategoryKey, string>>;
+  tally: Partial<Record<AwardCategoryKey, Record<string, number>>>;
+  winners: Partial<Record<AwardCategoryKey, AwardPodiumEntry[]>>;
+  openedAt?: number;
+  revealedAt?: number;
+}
+
+export interface ClassEventItem {
+  id: string;
+  type: 'record_broken';
+  cardId: string;
+  cardTitle: string;
+  cardIcon: string;
+  playerName: string;
+  playerId?: string;
+  score: number;
+  prevScore?: number;
+  prevPlayer?: string;
   createdAt: number;
 }
 
@@ -92,6 +148,8 @@ export interface PulseCardStats {
   plays: number;
   feedbackCount: number;
   versionNumber?: number;
+  topScore?: number;
+  topPlayer?: string;
 }
 
 export interface BadgeRequestItem {
@@ -115,6 +173,9 @@ export interface PulseResponse {
   feedbackByCard: Record<string, GalleryFeedbackItem[]>;
   awardedBadges?: string[];
   badgeRequests?: BadgeRequestItem[];
+  classEvents?: ClassEventItem[];
+  awardsStatus?: 'closed' | 'open' | 'revealed';
+  myAwardVotes?: Partial<Record<AwardCategoryKey, string>>;
   myStats: {
     feedbackGivenCount: number;
     feedbackAdoptedCount: number;
@@ -158,6 +219,8 @@ export interface TeacherOverview {
   students: TeacherStudentSummary[];
   gallery: GalleryCard[];
   badgeRequests?: BadgeRequestItem[];
+  awards?: ClassAwardsState;
+  classEvents?: ClassEventItem[];
   summary: {
     totalStudents: number;
     activeCount: number;

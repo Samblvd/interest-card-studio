@@ -448,7 +448,7 @@ test('实时脉搏 /api/pulse、30 枚徽章（含 6 枚老师亲授审批）、
   assert.equal(delFb.status, 200);
   assert.equal((await delFb.json()).feedback.length, 1);
 
-  // 教师删除学生乱做的作品时，连带把该作品已发布的展厅记录一并彻底清除
+  // 教师删除学生乱做的作品时，连带把该作品已发布的展厅记录一并彻底清除，且看板版数/提示词同步清零
   const delProj = await call(`teacher/students/stu_a/projects/${proj.id}`, undefined, undefined, teacher, 'DELETE');
   assert.equal(delProj.status, 200);
   const delBody = await delProj.json();
@@ -456,6 +456,10 @@ test('实时脉搏 /api/pulse、30 枚徽章（含 6 枚老师亲授审批）、
   assert.equal(delBody.removedPublishedId, 'card_a');
   const galleryAfter = await (await call('gallery', undefined, undefined, bob)).json();
   assert.equal(galleryAfter.cards.length, 0);
+  const ovAfterDelProj = await (await call('teacher/overview', undefined, undefined, teacher)).json();
+  const aliceAfterDel = ovAfterDelProj.students.find((s) => s.studentId === 'stu_a');
+  assert.equal(aliceAfterDel.totalVersions, 0);
+  assert.equal(aliceAfterDel.lastPrompt, '');
 
   // 教师可一键清除测试学生账号在本课件中的全部记录（包括其展厅作品、徽章记录和看板行）
   assert.equal((await call('gallery', { id: 'card_b', title: '测试号作品', html, versionNumber: 1 }, undefined, bob)).status, 200);
@@ -468,6 +472,76 @@ test('实时脉搏 /api/pulse、30 枚徽章（含 6 枚老师亲授审批）、
   assert.equal(ovAfter.students.some((s) => s.studentId === 'stu_b'), false);
   assert.equal(ovAfter.gallery.length, 0);
   assert.equal(ovAfter.summary.pendingBadgeRequests, 0);
+});
+
+test('全班打榜竞技、破纪录实时战报与终场三项投票颁奖台', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'studio-arena-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  t.mock.property(process, 'env', { RDFZ_APPLICATION_TOKEN: 'testing' });
+
+  const alice = { student: { studentId: 'stu_a', name: '小明', className: '初二科学营' }, dataScope: { mode: 'class', dataRoot: root } };
+  const bob = { student: { studentId: 'stu_b', name: '小红', className: '初二科学营' }, dataScope: { mode: 'class', dataRoot: root } };
+  const charlie = { student: { studentId: 'stu_c', name: '小刚', className: '初二科学营' }, dataScope: { mode: 'class', dataRoot: root } };
+  const teacher = { teacher: { userId: 'tch_1', classes: [{ id: 'c1', name: '初二科学营' }] }, dataScope: { mode: 'class', dataRoot: root } };
+
+  // 发布两件展厅作品
+  assert.equal((await call('gallery', { id: 'card_a', title: '火锅冲浪', icon: '🐱', html, versionNumber: 5 }, undefined, alice)).status, 200);
+  assert.equal((await call('gallery', { id: 'card_b', title: '黑洞球场', icon: '🕳️', html, versionNumber: 4 }, undefined, bob)).status, 200);
+
+  // 1. 全班打榜：个人最高分去重 + 破纪录事件广播 + 展厅索引同步榜一
+  const s1 = await (await call('cards/card_a/scores', { score: 800 }, undefined, alice)).json();
+  assert.equal(s1.isNewRecord, true);
+  assert.equal(s1.leaderboard.length, 1);
+
+  // 同一人更低分不会重复占位
+  const s1Lower = await (await call('cards/card_a/scores', { score: 600 }, undefined, alice)).json();
+  assert.equal(s1Lower.isNewRecord, false);
+  assert.equal(s1Lower.isPersonalBest, false);
+  assert.equal(s1Lower.leaderboard.length, 1);
+  assert.equal(s1Lower.leaderboard[0].score, 800);
+
+  // 小红打破小明纪录 -> 写入全班战报并同步到展厅榜一
+  const s2 = await (await call('cards/card_a/scores', { score: 1560 }, undefined, bob)).json();
+  assert.equal(s2.isNewRecord, true);
+  assert.equal(s2.prevTop.playerName, '小明');
+  assert.equal(s2.prevTop.score, 800);
+  assert.equal(s2.leaderboard.length, 2);
+
+  const gal = await (await call('gallery', undefined, undefined, charlie)).json();
+  const cardA = gal.cards.find((c) => c.id === 'card_a');
+  assert.equal(cardA.topScore, 1560);
+  assert.equal(cardA.topPlayer, '小红');
+  assert.equal(cardA.scoreCount, 2);
+
+  const pulseCharlie = await (await call('pulse', undefined, undefined, charlie)).json();
+  assert.equal(pulseCharlie.classEvents.length >= 1, true);
+  assert.equal(pulseCharlie.classEvents[0].playerName, '小红');
+  assert.equal(pulseCharlie.classEvents[0].score, 1560);
+
+  // 2. 终场全班投票：未开启禁止投票 -> 仅教师可开启 -> 不能投自己 -> 投票/改票 -> 揭晓颁奖台
+  assert.equal((await call('awards/vote', { category: 'best_playable', cardId: 'card_a' }, undefined, bob)).status, 400);
+  assert.equal((await call('teacher/awards/status', { status: 'open' }, undefined, bob)).status, 403);
+  assert.equal((await call('teacher/awards/status', { status: 'open' }, undefined, teacher)).status, 200);
+
+  // 不能给自己作品投票
+  assert.equal((await call('awards/vote', { category: 'best_playable', cardId: 'card_a' }, undefined, alice)).status, 400);
+
+  // 小红、小刚投给火锅冲浪；小明投给黑洞球场
+  const vBob = await (await call('awards/vote', { category: 'best_playable', cardId: 'card_a' }, undefined, bob)).json();
+  assert.equal(vBob.myVotes.best_playable, 'card_a');
+  assert.equal((await call('awards/vote', { category: 'best_playable', cardId: 'card_a' }, undefined, charlie)).status, 200);
+  assert.equal((await call('awards/vote', { category: 'wildest_idea', cardId: 'card_b' }, undefined, alice)).status, 200);
+
+  // 教师锁定并大屏揭晓
+  const revealed = await (await call('teacher/awards/status', { status: 'revealed' }, undefined, teacher)).json();
+  assert.equal(revealed.awards.status, 'revealed');
+  assert.equal(revealed.awards.totalVoters, 3);
+  assert.equal(revealed.awards.winners.best_playable[0].cardId, 'card_a');
+  assert.equal(revealed.awards.winners.best_playable[0].votes, 2);
+  assert.equal(revealed.awards.winners.wildest_idea[0].cardId, 'card_b');
+
+  // 揭晓后不可再改票
+  assert.equal((await call('awards/vote', { category: 'best_playable', cardId: 'card_b' }, undefined, charlie)).status, 400);
 });
 
 test('精准补丁模式、截断自动续写与补丁未命中整页兜底', async () => {

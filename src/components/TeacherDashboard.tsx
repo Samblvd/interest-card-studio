@@ -12,8 +12,11 @@ import {
   Smartphone,
   Sparkles,
   Star,
+  Swords,
   Trash2,
+  Trophy,
   Users,
+  Vote,
   X,
 } from 'lucide-react';
 import {
@@ -27,6 +30,7 @@ import {
   fetchTeacherStudentDetail,
   fetchTeacherStudentVersion,
   reviewTeacherBadgeRequest,
+  setTeacherAwardsStatus,
 } from '../lib/platform-adapter';
 import { BADGE_CATALOG, TEACHER_BADGE_CATALOG } from '../lib/badges';
 import type {
@@ -50,15 +54,26 @@ function formatAgo(timestamp: number) {
   return m ? `${h} 小时 ${m} 分钟前` : `${h} 小时前`;
 }
 
+function statusCategoryRank(s: TeacherStudentSummary) {
+  if (s.needsAttention) return 0; // ⚠️ 报错/需关注
+  if (s.lastStatus === 'generating') return 1; // ✨ 生成中
+  if (s.publishedCount > 0) return 2; // 🟢 已发布
+  if (s.totalVersions > 0) return 3; // 🔵 迭代中
+  return 4; // ⚪ 未出第一版
+}
+
 export function TeacherDashboard({ session }: { session: Session }) {
   const [overview, setOverview] = useState<TeacherOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
-  const [tab, setTab] = useState<'students' | 'gallery' | 'badges'>('students');
+  const [tab, setTab] = useState<'students' | 'gallery' | 'badges' | 'awards'>('students');
   const [filter, setFilter] = useState<'all' | 'attention' | 'published' | 'generating'>('all');
+  const [sortBy, setSortBy] = useState<'status' | 'active' | 'versions' | 'badges' | 'name'>('status');
+  const [expandedTextIds, setExpandedTextIds] = useState<Set<string>>(() => new Set());
   const [query, setQuery] = useState('');
   const [lastUpdated, setLastUpdated] = useState(0);
+  const [awardsBusy, setAwardsBusy] = useState(false);
 
   // Direct badge award target student
   const [awardStudentId, setAwardStudentId] = useState('');
@@ -110,7 +125,7 @@ export function TeacherDashboard({ session }: { session: Session }) {
   const filteredStudents = useMemo(() => {
     if (!overview) return [];
     const q = query.trim().toLowerCase();
-    return overview.students.filter((s) => {
+    const list = overview.students.filter((s) => {
       if (filter === 'attention' && !s.needsAttention) return false;
       if (filter === 'published' && s.publishedCount === 0) return false;
       if (filter === 'generating' && s.lastStatus !== 'generating') return false;
@@ -118,10 +133,37 @@ export function TeacherDashboard({ session }: { session: Session }) {
       return (
         s.studentName.toLowerCase().includes(q) ||
         s.currentTitle.toLowerCase().includes(q) ||
-        s.lastPrompt.toLowerCase().includes(q)
+        s.lastPrompt.toLowerCase().includes(q) ||
+        s.lastError.toLowerCase().includes(q)
       );
     });
-  }, [overview, filter, query]);
+    return [...list].sort((a, b) => {
+      if (sortBy === 'status') {
+        const diff = statusCategoryRank(a) - statusCategoryRank(b);
+        if (diff !== 0) return diff;
+        return Number(b.lastActiveAt || 0) - Number(a.lastActiveAt || 0);
+      }
+      if (sortBy === 'versions') {
+        return Number(b.totalVersions || 0) - Number(a.totalVersions || 0) || Number(b.lastActiveAt || 0) - Number(a.lastActiveAt || 0);
+      }
+      if (sortBy === 'badges') {
+        return Number(b.badgeCount || 0) - Number(a.badgeCount || 0) || Number(b.totalVersions || 0) - Number(a.totalVersions || 0);
+      }
+      if (sortBy === 'name') {
+        return a.studentName.localeCompare(b.studentName, 'zh-CN');
+      }
+      return Number(b.lastActiveAt || 0) - Number(a.lastActiveAt || 0);
+    });
+  }, [overview, filter, query, sortBy]);
+
+  function toggleExpandText(studentId: string) {
+    setExpandedTextIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(studentId)) next.delete(studentId);
+      else next.add(studentId);
+      return next;
+    });
+  }
 
   const pendingRequests = useMemo(
     () => (overview?.badgeRequests || []).filter((r) => r.status === 'pending'),
@@ -275,6 +317,29 @@ export function TeacherDashboard({ session }: { session: Session }) {
     }
   }
 
+  async function handleAwardsControl(nextStatus: 'closed' | 'open' | 'revealed', reset = false) {
+    if (reset && !window.confirm('确定清空当前所有学生选票并重置终场投票吗？')) return;
+    setAwardsBusy(true);
+    setError('');
+    try {
+      const res = await setTeacherAwardsStatus(nextStatus, reset);
+      setOverview((prev) => (prev ? { ...prev, awards: res.awards } : prev));
+      setToast(
+        reset
+          ? '🔄 已清空选票并重置终场投票'
+          : nextStatus === 'open'
+            ? '🗳️ 全班终场投票已开启！学生端将在 30 秒内收到顶部广播'
+            : nextStatus === 'revealed'
+              ? '🏆 已锁定选票并大屏揭晓终场颁奖台！'
+              : '已暂停关闭投票',
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '切换投票状态失败');
+    } finally {
+      setAwardsBusy(false);
+    }
+  }
+
   const activeProject: CardProject | undefined = inspecting?.projects.find((p) => p.id === activeProjectId) || inspecting?.projects[0];
   const activeVersion: CardVersion | undefined =
     activeProject?.versions.find((v) => v.id === activeVersionId) || activeProject?.versions.at(-1);
@@ -356,6 +421,20 @@ export function TeacherDashboard({ session }: { session: Session }) {
               {pendingRequests.length > 0 && (
                 <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
                   {pendingRequests.length}
+                </span>
+              )}
+            </button>
+            <button
+              onClick={() => setTab('awards')}
+              className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-semibold ${
+                tab === 'awards' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-500'
+              }`}
+            >
+              <Trophy className="h-3.5 w-3.5 text-amber-500" />
+              颁奖台 & 战报
+              {overview?.awards?.status === 'open' && (
+                <span className="rounded-full bg-emerald-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                  投票中
                 </span>
               )}
             </button>
@@ -450,14 +529,30 @@ export function TeacherDashboard({ session }: { session: Session }) {
                   </button>
                 ))}
               </div>
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                <input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜姓名、作品或提示词…"
-                  className="w-56 rounded-xl border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs outline-none focus:border-slate-900"
-                />
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-500">
+                  <span>排序：</span>
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                    className="bg-transparent font-semibold text-slate-800 outline-none"
+                  >
+                    <option value="status">按状态分类</option>
+                    <option value="active">按最近活跃</option>
+                    <option value="versions">按迭代版数</option>
+                    <option value="badges">按徽章数量</option>
+                    <option value="name">按学生姓名</option>
+                  </select>
+                </label>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="搜姓名、作品、想法或报错…"
+                    className="w-56 rounded-xl border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs outline-none focus:border-slate-900"
+                  />
+                </div>
               </div>
             </div>
 
@@ -468,21 +563,44 @@ export function TeacherDashboard({ session }: { session: Session }) {
                 </div>
               ) : (
                 <table className="w-full border-collapse text-left text-xs">
-                  <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-slate-500">
+                  <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-slate-500">
                     <tr>
-                      <th className="px-4 py-3 font-semibold">学生</th>
-                      <th className="px-4 py-3 font-semibold">状态</th>
+                      <th className="px-4 py-3 font-semibold">
+                        <button type="button" onClick={() => setSortBy('name')} className="hover:text-slate-900">
+                          学生 {sortBy === 'name' ? '↓' : ''}
+                        </button>
+                      </th>
+                      <th className="px-4 py-3 font-semibold">
+                        <button type="button" onClick={() => setSortBy('status')} className="hover:text-slate-900">
+                          状态分类 {sortBy === 'status' ? '↓' : ''}
+                        </button>
+                      </th>
                       <th className="px-4 py-3 font-semibold">当前作品</th>
-                      <th className="px-4 py-3 font-semibold">迭代 / 徽章</th>
-                      <th className="px-4 py-3 font-semibold">最近一次想法 / 报错</th>
-                      <th className="px-4 py-3 font-semibold">活跃时间</th>
+                      <th className="px-4 py-3 font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => setSortBy(sortBy === 'versions' ? 'badges' : 'versions')}
+                          className="hover:text-slate-900"
+                        >
+                          迭代 / 徽章 {sortBy === 'versions' ? '↓版' : sortBy === 'badges' ? '↓徽' : ''}
+                        </button>
+                      </th>
+                      <th className="min-w-[260px] px-4 py-3 font-semibold">最近一次想法 / 报错（点长文展开）</th>
+                      <th className="px-4 py-3 font-semibold">
+                        <button type="button" onClick={() => setSortBy('active')} className="hover:text-slate-900">
+                          活跃时间 {sortBy === 'active' ? '↓' : ''}
+                        </button>
+                      </th>
                       <th className="px-4 py-3 text-right font-semibold">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredStudents.map((s) => (
+                    {filteredStudents.map((s) => {
+                      const isExpanded = expandedTextIds.has(s.studentId);
+                      const isLongText = (s.lastPrompt?.length || 0) > 36 || (s.lastError?.length || 0) > 36;
+                      return (
                       <tr key={s.studentId} className={s.needsAttention ? 'bg-amber-50/40' : 'hover:bg-slate-50/70'}>
-                        <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-900">
+                        <td className="whitespace-nowrap px-4 py-3 align-top font-semibold text-slate-900">
                           <div>{s.studentName}</div>
                           {Array.isArray(s.awardedBadges) && s.awardedBadges.length > 0 && (
                             <div className="mt-0.5 flex flex-wrap gap-0.5">
@@ -494,7 +612,7 @@ export function TeacherDashboard({ session }: { session: Session }) {
                             </div>
                           )}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3">
+                        <td className="whitespace-nowrap px-4 py-3 align-top">
                           {s.lastStatus === 'generating' ? (
                             <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 font-medium text-indigo-700">
                               <Sparkles className="h-3 w-3" /> 生成中
@@ -507,16 +625,20 @@ export function TeacherDashboard({ session }: { session: Session }) {
                             <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-700">
                               已发布
                             </span>
-                          ) : (
-                            <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-slate-600">
+                          ) : s.totalVersions > 0 ? (
+                            <span className="inline-flex rounded-full bg-sky-50 px-2.5 py-0.5 font-medium text-sky-700">
                               迭代中
+                            </span>
+                          ) : (
+                            <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-slate-500">
+                              未开动
                             </span>
                           )}
                         </td>
-                        <td className="max-w-[180px] truncate px-4 py-3 font-medium text-slate-800">
+                        <td className="max-w-[180px] truncate px-4 py-3 align-top font-medium text-slate-800" title={s.currentTitle}>
                           {s.currentTitle || <span className="text-slate-400">尚未出第一版</span>}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3">
+                        <td className="whitespace-nowrap px-4 py-3 align-top">
                           <span className="font-bold text-indigo-600">{s.totalVersions}</span> 版
                           <span className="ml-1 text-slate-400">/ {s.totalGenerations} 次</span>
                           {Number(s.badgeCount || 0) > 0 && (
@@ -525,18 +647,36 @@ export function TeacherDashboard({ session }: { session: Session }) {
                             </span>
                           )}
                         </td>
-                        <td className="max-w-[280px] px-4 py-3">
-                          {s.lastError ? (
-                            <div className="truncate font-medium text-rose-600" title={s.lastError}>
-                              报错：{s.lastError}
+                        <td className="max-w-[420px] px-4 py-3 align-top">
+                          <div
+                            onClick={() => isLongText && toggleExpandText(s.studentId)}
+                            className={isLongText ? 'cursor-pointer rounded-lg p-0.5 transition hover:bg-slate-100/70' : ''}
+                          >
+                            {s.lastError ? (
+                              <div
+                                className={`whitespace-pre-wrap break-words font-medium leading-relaxed text-rose-600 ${
+                                  isExpanded ? '' : 'line-clamp-2'
+                                }`}
+                              >
+                                报错：{s.lastError}
+                              </div>
+                            ) : null}
+                            <div
+                              className={`whitespace-pre-wrap break-words leading-relaxed text-slate-600 ${
+                                isExpanded ? '' : 'line-clamp-2'
+                              }`}
+                            >
+                              {s.lastPrompt || '—'}
                             </div>
-                          ) : null}
-                          <div className="truncate text-slate-500" title={s.lastPrompt}>
-                            {s.lastPrompt || '—'}
+                            {isLongText && (
+                              <span className="mt-0.5 inline-block text-[11px] font-semibold text-indigo-600">
+                                {isExpanded ? '收起' : '展开全文'}
+                              </span>
+                            )}
                           </div>
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-slate-400">{formatAgo(s.lastActiveAt)}</td>
-                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                        <td className="whitespace-nowrap px-4 py-3 align-top text-slate-400">{formatAgo(s.lastActiveAt)}</td>
+                        <td className="whitespace-nowrap px-4 py-3 align-top text-right">
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               disabled={inspectLoading || s.totalVersions === 0}
@@ -555,7 +695,8 @@ export function TeacherDashboard({ session }: { session: Session }) {
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               )}
@@ -578,6 +719,11 @@ export function TeacherDashboard({ session }: { session: Session }) {
                   </div>
                   <h3 className="mt-3 text-base font-bold text-slate-900">{card.title}</h3>
                   <p className="mt-1 line-clamp-2 text-xs text-slate-500">{card.description}</p>
+                  {typeof card.topScore === 'number' && card.topScore > 0 && card.topPlayer && (
+                    <div className="mt-2 inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-900">
+                      🥇 榜一：{card.topPlayer} · {card.topScore} 分（{card.scoreCount || 1}人打榜）
+                    </div>
+                  )}
                 </div>
                 <div className="mt-4 border-t border-slate-100 pt-3">
                   <div className="flex items-center justify-between text-[11px] text-slate-400">
@@ -594,7 +740,7 @@ export function TeacherDashboard({ session }: { session: Session }) {
               </div>
             ))}
           </div>
-        ) : (
+        ) : tab === 'badges' ? (
           /* 🏅 徽章审批与现场颁发 */
           <div className="mt-5 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pb-8">
             {/* 1. 待审批学生申请 */}
@@ -766,6 +912,198 @@ export function TeacherDashboard({ session }: { session: Session }) {
                 </div>
               </section>
             )}
+          </div>
+        ) : (
+          /* 🏆 终场投票颁奖台 + 全班打榜实时战报流 */
+          <div className="mt-5 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pb-8">
+            <section className="rounded-2xl border border-indigo-200 bg-white p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Vote className="h-5 w-5 text-indigo-600" />
+                    <h2 className="text-base font-bold text-slate-900">终场全班投票颁奖台</h2>
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                        overview?.awards?.status === 'open'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : overview?.awards?.status === 'revealed'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {overview?.awards?.status === 'open'
+                        ? `投票进行中 · ${overview.awards.totalVoters} 人已投`
+                        : overview?.awards?.status === 'revealed'
+                          ? `已大屏揭晓 · 共 ${overview.awards.totalVoters} 人投票`
+                          : '未开启'}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500">
+                    最后 20 分钟一键开启，全班每人 3 票（不能投自己），投完后点「锁定并大屏揭晓」即可投屏颁奖并一键试玩冠军作品！
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {overview?.awards?.status !== 'open' && (
+                    <button
+                      type="button"
+                      disabled={awardsBusy}
+                      onClick={() => void handleAwardsControl('open')}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      <Vote className="h-3.5 w-3.5" /> 开启全班投票
+                    </button>
+                  )}
+                  {overview?.awards?.status !== 'revealed' && (
+                    <button
+                      type="button"
+                      disabled={awardsBusy}
+                      onClick={() => void handleAwardsControl('revealed')}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                    >
+                      <Crown className="h-3.5 w-3.5" /> 锁定并大屏揭晓
+                    </button>
+                  )}
+                  {overview?.awards?.status !== 'closed' && (
+                    <button
+                      type="button"
+                      disabled={awardsBusy}
+                      onClick={() => void handleAwardsControl('closed')}
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      暂停关闭
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={awardsBusy}
+                    onClick={() => void handleAwardsControl('closed', true)}
+                    className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                  >
+                    清空重投
+                  </button>
+                </div>
+              </div>
+
+              {/* 三大奖项实时排名 / 揭晓颁奖台 */}
+              <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
+                {(overview?.awards?.categories || []).map((cat) => {
+                  const winners = overview?.awards?.winners?.[cat.key] || [];
+                  return (
+                    <div
+                      key={cat.key}
+                      className="flex flex-col rounded-2xl border border-amber-200/80 bg-gradient-to-b from-amber-50/60 to-white p-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+                          <span className="text-lg">{cat.icon}</span>
+                          <span>{cat.label}</span>
+                        </div>
+                        <span className="text-[11px] text-slate-400">{cat.desc}</span>
+                      </div>
+
+                      <div className="mt-3 flex-1 space-y-2">
+                        {winners.length === 0 ? (
+                          <div className="rounded-xl bg-slate-50 py-6 text-center text-xs text-slate-400">
+                            等待学生投票…
+                          </div>
+                        ) : (
+                          winners.map((w, idx) => {
+                            const matchedCard = overview?.gallery.find((c) => c.id === w.cardId);
+                            return (
+                              <div
+                                key={w.cardId}
+                                className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                                  idx === 0
+                                    ? 'border-amber-300 bg-amber-50 font-bold text-slate-900'
+                                    : 'border-slate-100 bg-white text-slate-700'
+                                }`}
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <span className="shrink-0 text-sm">{idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`}</span>
+                                  <span className="shrink-0">{w.icon}</span>
+                                  <div className="min-w-0">
+                                    <div className="truncate">{w.title}</div>
+                                    <div className="text-[10px] font-normal text-slate-400">{w.authorName}</div>
+                                  </div>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                                    {w.votes} 票
+                                  </span>
+                                  {matchedCard && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void openGalleryPreview(matchedCard)}
+                                      className="rounded-lg bg-slate-900 px-2 py-1 text-[10px] font-semibold text-white hover:bg-indigo-600"
+                                    >
+                                      大屏试玩
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 🔥 全班打榜破纪录实时战报墙 */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-5">
+              <div className="mb-3 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Swords className="h-4 w-4 text-orange-600" />
+                  <h2 className="text-sm font-bold text-slate-900">
+                    全班打榜破纪录实时战报（{overview?.classEvents?.length || 0}）
+                  </h2>
+                </div>
+                <span className="text-xs text-slate-400">每次全班榜一易主时自动同步到所有学生端顶部播报</span>
+              </div>
+
+              {!overview?.classEvents || overview.classEvents.length === 0 ? (
+                <div className="rounded-xl bg-slate-50 py-8 text-center text-xs text-slate-400">
+                  暂无破纪录战报。当学生试玩带有排行榜的展厅作品并刷新最高分时，这里和全班电脑都会实时播报！
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {overview.classEvents.map((ev) => {
+                    const matchedCard = overview.gallery.find((c) => c.id === ev.cardId);
+                    return (
+                      <div key={ev.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+                        <div className="flex items-center gap-2">
+                          <span className="text-base">🔥</span>
+                          <span className="text-slate-700">
+                            <strong className="text-slate-900">{ev.playerName}</strong> 以{' '}
+                            <strong className="text-amber-700">{ev.score} 分</strong> 刷新了《{ev.cardIcon} {ev.cardTitle}》全班榜一
+                            {ev.prevPlayer && typeof ev.prevScore === 'number' ? (
+                              <span className="ml-1 text-slate-400">
+                                （原纪录 {ev.prevPlayer} · {ev.prevScore} 分）
+                              </span>
+                            ) : null}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] text-slate-400">{formatAgo(ev.createdAt)}</span>
+                          {matchedCard && (
+                            <button
+                              type="button"
+                              onClick={() => void openGalleryPreview(matchedCard)}
+                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              大屏试玩
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           </div>
         )}
       </div>

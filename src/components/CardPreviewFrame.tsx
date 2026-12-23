@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { buildIframeSrcDoc } from '../lib/card-sdk';
-import { fetchCardDb, submitCardScore, voteInCard } from '../lib/platform-adapter';
+import { fetchCardDb, submitCardScoreDetailed, voteInCard } from '../lib/platform-adapter';
+import type { ScoreSubmitResult } from '../types';
 
 interface CardPreviewFrameProps {
   html: string;
@@ -9,6 +10,7 @@ interface CardPreviewFrameProps {
   deviceMode: 'phone' | 'desktop';
   reloadNonce: number;
   onRuntimeError?: (message: string) => void;
+  onScoreSubmitted?: (result: ScoreSubmitResult & { score: number }) => void;
 }
 
 export function CardPreviewFrame({
@@ -18,10 +20,13 @@ export function CardPreviewFrame({
   deviceMode,
   reloadNonce,
   onRuntimeError,
+  onScoreSubmitted,
 }: CardPreviewFrameProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const errorCallbackRef = useRef(onRuntimeError);
   errorCallbackRef.current = onRuntimeError;
+  const scoreCallbackRef = useRef(onScoreSubmitted);
+  scoreCallbackRef.current = onScoreSubmitted;
 
   const srcDoc = useMemo(() => {
     if (!html) return '';
@@ -56,12 +61,15 @@ export function CardPreviewFrame({
         result = (await fetchCardDb(targetCardId)).leaderboard;
       } else if (msg.action === 'submitScore') {
         const p = msg.payload || {};
-        result = await submitCardScore(targetCardId, {
+        const score = Number(p.score || 0);
+        const detail = await submitCardScoreDetailed(targetCardId, {
           playerName: String(p.playerName || playerName),
-          score: Number(p.score || 0),
+          score,
           group: p.group ? String(p.group) : undefined,
           label: p.label ? String(p.label) : undefined,
         });
+        result = detail.leaderboard;
+        scoreCallbackRef.current?.({ ...detail, score });
       } else if (msg.action === 'getVotes') {
         result = (await fetchCardDb(targetCardId)).votes;
       } else if (msg.action === 'vote') {

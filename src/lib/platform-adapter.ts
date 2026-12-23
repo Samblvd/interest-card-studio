@@ -1,13 +1,16 @@
 import { createAbortScope } from '../shared/abort-scope';
 import type {
+  AwardCategoryKey,
   BadgeRequestItem,
   CardDatabaseState,
   CardProject,
+  ClassAwardsState,
   CritiqueItem,
   GalleryCard,
   GalleryFeedbackItem,
   LeaderboardEntry,
   PulseResponse,
+  ScoreSubmitResult,
   TeacherOverview,
   TeacherStudentDetail,
   WorkspaceResponse,
@@ -99,11 +102,23 @@ export function toggleResolveFeedback(cardId: string, fbId: string) {
 export function fetchCardDb(id: string) {
   return request<CardDatabaseState>('cards/' + encodeURIComponent(id) + '/db');
 }
+export function submitCardScoreDetailed(id: string, entry: Omit<LeaderboardEntry, 'id' | 'createdAt'>) {
+  return request<ScoreSubmitResult>('cards/' + encodeURIComponent(id) + '/scores', entry);
+}
 export async function submitCardScore(id: string, entry: Omit<LeaderboardEntry, 'id' | 'createdAt'>) {
-  return (await request<CardDatabaseState>('cards/' + encodeURIComponent(id) + '/scores', entry)).leaderboard;
+  return (await submitCardScoreDetailed(id, entry)).leaderboard;
 }
 export async function voteInCard(id: string, option: string) {
   return (await request<CardDatabaseState>('cards/' + encodeURIComponent(id) + '/votes', { option })).votes;
+}
+export function fetchAwards(signal?: AbortSignal) {
+  return request<ClassAwardsState>('awards', undefined, signal);
+}
+export function castAwardVote(category: AwardCategoryKey, cardId: string) {
+  return request<ClassAwardsState>('awards/vote', { category, cardId });
+}
+export function setTeacherAwardsStatus(status: 'closed' | 'open' | 'revealed', reset = false) {
+  return request<{ ok: boolean; awards: ClassAwardsState }>('teacher/awards/status', { status, reset });
 }
 export function fetchTeacherOverview(signal?: AbortSignal) {
   return request<TeacherOverview>('teacher/overview', undefined, signal);

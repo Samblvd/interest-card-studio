@@ -13,7 +13,7 @@ const coreRules = `你是初中科学营的互动网页与创意小游戏开发�
 - 用内联 SVG、Canvas、CSS 绘图，代码尽量紧凑精炼（避免冗长注释、重复样式和大段硬编码数据，初版控制在 250–380 行内），确保完整不截断。
 - 禁止外链、联网、跳转、嵌套网页、弹窗、直接使用浏览器存储、访问父页面和无限循环。脚本放 body 末尾。
 - 若要求参数实验室或关卡编辑器，须提供合理范围、单位、试玩与重置，默认值重现原版。
-- 仅在学生明确要求排行榜或投票时才使用 window.CardStudio.getPlayer().name、await window.CardStudio.submitScore({score})、await window.CardStudio.getLeaderboard()、await window.CardStudio.vote(option)、await window.CardStudio.getVotes()，且核心玩法离线可用。`;
+- 若作品包含分数/连击/通关成绩（游戏、闯关、反应挑战类），在单局结束或破纪录时主动调用 window.CardStudio?.submitScore?.({ score }) 接入全班打榜（也可用 await window.CardStudio?.getLeaderboard?.() 展示排行）；纯绘画/电子宠物/模拟实验类不要强行加计分。若要求投票可用 window.CardStudio?.vote(option) 与 getVotes()，且核心玩法必须离线可用。`;
 
 const createSystemPrompt = `${coreRules}
 【输出格式】
