@@ -9,6 +9,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
   Smartphone,
   Sparkles,
   Star,
@@ -29,6 +30,7 @@ import {
   fetchTeacherOverview,
   fetchTeacherStudentDetail,
   fetchTeacherStudentVersion,
+  publishTeacherStudentProject,
   reviewTeacherBadgeRequest,
   setTeacherAwardsStatus,
 } from '../lib/platform-adapter';
@@ -74,6 +76,7 @@ export function TeacherDashboard({ session }: { session: Session }) {
   const [query, setQuery] = useState('');
   const [lastUpdated, setLastUpdated] = useState(0);
   const [awardsBusy, setAwardsBusy] = useState(false);
+  const [publishingStudentId, setPublishingStudentId] = useState('');
 
   // Direct badge award target student
   const [awardStudentId, setAwardStudentId] = useState('');
@@ -266,6 +269,34 @@ export function TeacherDashboard({ session }: { session: Session }) {
       void refresh(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : '删除学生作品失败');
+    }
+  }
+
+  async function publishStudentProjectForThem(
+    student: { studentId: string; studentName: string },
+    projectId: string,
+    versionId?: string,
+    titleHint?: string,
+    alreadyPublished?: boolean,
+  ) {
+    const label = titleHint ? `「${titleHint}」` : '最新作品';
+    const actionText = alreadyPublished ? '更新到全班展厅' : '发布到全班展厅';
+    if (!window.confirm(`确定帮 ${student.studentName} 把${label}${actionText}吗？\n（将署名 ${student.studentName} 展示在全班展厅中）`)) {
+      return;
+    }
+    setPublishingStudentId(student.studentId);
+    setError('');
+    try {
+      const res = await publishTeacherStudentProject(student.studentId, projectId, versionId ? { versionId } : {});
+      if (inspecting?.studentId === student.studentId && res.student) {
+        setInspecting(res.student);
+      }
+      setToast(`✅ 已帮 ${student.studentName} 把「${res.card.title}」${actionText}！`);
+      await refresh(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '代发布失败，请稍后重试');
+    } finally {
+      setPublishingStudentId('');
     }
   }
 
@@ -678,6 +709,18 @@ export function TeacherDashboard({ session }: { session: Session }) {
                         <td className="whitespace-nowrap px-4 py-3 align-top text-slate-400">{formatAgo(s.lastActiveAt)}</td>
                         <td className="whitespace-nowrap px-4 py-3 align-top text-right">
                           <div className="inline-flex items-center gap-1.5">
+                            {s.totalVersions > 0 && s.publishedCount === 0 && (
+                              <button
+                                disabled={publishingStudentId === s.studentId}
+                                onClick={() =>
+                                  void publishStudentProjectForThem(s, 'latest', undefined, s.currentTitle, false)
+                                }
+                                title={`帮 ${s.studentName} 把当前作品发布到全班展厅`}
+                                className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-40"
+                              >
+                                <Send className="h-3 w-3" /> {publishingStudentId === s.studentId ? '发布中…' : '帮发布'}
+                              </button>
+                            )}
                             <button
                               disabled={inspectLoading || s.totalVersions === 0}
                               onClick={() => void openStudent(s)}
@@ -1149,6 +1192,28 @@ export function TeacherDashboard({ session }: { session: Session }) {
                 >
                   <RotateCcw className="h-3.5 w-3.5" /> 重玩
                 </button>
+                {activeProject && activeVersion && (
+                  <button
+                    disabled={publishingStudentId === inspecting.studentId}
+                    onClick={() =>
+                      void publishStudentProjectForThem(
+                        inspecting,
+                        activeProject.id,
+                        activeVersion.id,
+                        `${activeVersion.title} (V${activeVersion.versionNumber})`,
+                        Boolean(activeProject.publishedGalleryId),
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    {publishingStudentId === inspecting.studentId
+                      ? '发布中…'
+                      : activeProject.publishedGalleryId
+                        ? '帮更新展厅'
+                        : '帮发布到展厅'}
+                  </button>
+                )}
                 {activeProject && (
                   <button
                     onClick={() => void removeStudentProject(inspecting, activeProject)}

@@ -181,6 +181,19 @@ test('学生云端保存工作台与教师巡场看板权限隔离', async (t) =
 
   const studentDetail = await (await call('teacher/students/stu_1', undefined, undefined, teacherCtx)).json();
   assert.equal(studentDetail.projects[0].versions[0].html, html);
+
+  // 学生未手动发布时，教师可以在后台帮学生代发布到展厅（学生不能调用此接口）
+  assert.equal((await call('teacher/students/stu_1/projects/latest/publish', {}, undefined, studentCtx)).status, 403);
+  const helperPub = await call('teacher/students/stu_1/projects/latest/publish', {}, undefined, teacherCtx);
+  assert.equal(helperPub.status, 200);
+  const pubData = await helperPub.json();
+  assert.equal(pubData.card.title, '月球跳高');
+  assert.equal(pubData.card.authorName, '李华');
+  assert.equal(pubData.card.authorId, 'stu_1');
+  const ovAfterPub = await (await call('teacher/overview', undefined, undefined, teacherCtx)).json();
+  assert.equal(ovAfterPub.summary.publishedCount, 1);
+  assert.equal(ovAfterPub.gallery.length, 1);
+  assert.equal(ovAfterPub.students[0].publishedCount, 1);
 });
 
 test('120 次迭代只留 5 版、展厅独立与 30 人并发突发 + SSE 拥堵自动重试', async (t) => {

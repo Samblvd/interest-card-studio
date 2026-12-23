@@ -150,6 +150,16 @@ export function deleteTeacherStudentProject(studentId: string, projectId: string
     'DELETE',
   );
 }
+export function publishTeacherStudentProject(
+  studentId: string,
+  projectId: string,
+  options?: { versionId?: string; title?: string; icon?: string; description?: string },
+) {
+  return request<{ ok: boolean; card: GalleryCard; gallery: GalleryCard[]; student: TeacherStudentDetail }>(
+    'teacher/students/' + encodeURIComponent(studentId) + '/projects/' + encodeURIComponent(projectId) + '/publish',
+    options || {},
+  );
+}
 export function deleteTeacherGalleryFeedback(cardId: string, fbId: string) {
   return request<{ feedback: GalleryFeedbackItem[] }>(
     'teacher/gallery/' + encodeURIComponent(cardId) + '/feedback/' + encodeURIComponent(fbId),

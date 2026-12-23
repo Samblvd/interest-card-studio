@@ -2068,6 +2068,124 @@ async function handleApplicationApi(input) {
         return json({ ok: true, removedStudentId: targetStudentId, removedGalleryIds: [...removedGalleryIds] });
       }
 
+      // 教师代学生发布/更新指定作品到全班展厅（支持 projectId === 'latest' 自动选取最新有版本的作品）
+      const publishStudentProjectMatch = subPath.match(/^\/api\/teacher\/students\/([^/]+)\/projects\/([^/]+)\/publish$/);
+      if (publishStudentProjectMatch && method === 'POST') {
+        const targetStudentId = safeId(publishStudentProjectMatch[1]);
+        const requestedProjectId = safeId(publishStudentProjectMatch[2]);
+        const body = await readJsonBody(request, 16 * 1024);
+        const metaFile = studentMetaPath(storageRoot, targetStudentId);
+
+        const { record, legacyHtmlMap } = await readStudentRecord(storageRoot, targetStudentId);
+        if (!record || !Array.isArray(record.projects) || record.projects.length === 0) {
+          return json({ error: '该学生还没有可发布的已保存作品。' }, 404);
+        }
+
+        const targetProj =
+          requestedProjectId === 'latest'
+            ? record.projects.find((p) => Array.isArray(p.versions) && p.versions.length > 0)
+            : record.projects.find((p) => safeId(p.id) === requestedProjectId);
+        if (!targetProj || !Array.isArray(targetProj.versions) || targetProj.versions.length === 0) {
+          return json({ error: '未找到该学生可发布的有效版本。' }, 404);
+        }
+
+        const requestedVersionId = body.versionId ? safeId(body.versionId) : '';
+        const targetVer =
+          (requestedVersionId && targetProj.versions.find((v) => safeId(v.id) === requestedVersionId)) ||
+          targetProj.versions.find((v) => v.id === targetProj.activeVersionId) ||
+          targetProj.versions.at(-1);
+        if (!targetVer) return json({ error: '未找到可发布的版本。' }, 404);
+
+        let htmlStr = targetVer.html || legacyHtmlMap?.get(safeId(targetVer.id)) || '';
+        if (!htmlStr) {
+          htmlStr = await readRetainedHtml(storageRoot, targetStudentId, targetVer.id);
+        }
+        if (!validCard(htmlStr)) {
+          return json({ error: '该版本的网页内容不完整或已被淘汰，请先检查最新版本。' }, 400);
+        }
+
+        const cardId = safeId(targetProj.publishedGalleryId || targetProj.id) || `gal_${Date.now()}`;
+        const title = String(body.title || targetProj.publishedMeta?.title || targetVer.title || '学生兴趣卡').trim().slice(0, 40);
+        const icon = String(body.icon || targetProj.publishedMeta?.icon || '✨').slice(0, 8);
+        const description = String(
+          body.description || targetProj.publishedMeta?.description || targetVer.summary || '老师推荐试玩作品！',
+        )
+          .trim()
+          .slice(0, 120);
+        const authorName = String(record.studentName || '同学').slice(0, 24);
+        const versionNumber = Math.max(1, Math.min(999, Math.trunc(Number(targetVer.versionNumber || targetProj.versions.length || 1))));
+
+        const indexFile = galleryIndexPath(storageRoot);
+        const htmlFile = galleryHtmlPath(storageRoot, cardId);
+        const { savedMeta, updatedIndex } = await withFileLock(indexFile, async () => {
+          const list = await readGalleryIndex(storageRoot);
+          const existing = list.find((c) => c.id === cardId);
+          const meta = {
+            id: cardId,
+            title,
+            icon,
+            description,
+            authorName: existing?.authorName || authorName,
+            authorId: targetStudentId,
+            versionNumber,
+            likes: existing ? existing.likes : 0,
+            likedBy: existing ? existing.likedBy : [],
+            plays: existing ? existing.plays : 0,
+            feedbackCount: existing ? existing.feedbackCount : 0,
+            ...(typeof existing?.topScore === 'number' ? { topScore: existing.topScore } : {}),
+            ...(existing?.topPlayer ? { topPlayer: existing.topPlayer } : {}),
+            ...(existing?.topPlayerId ? { topPlayerId: existing.topPlayerId } : {}),
+            scoreCount: existing ? existing.scoreCount || 0 : 0,
+            publishedAt: Date.now(),
+          };
+          await writeTextFileAtomic(htmlFile, htmlStr);
+          const next = [meta, ...list.filter((c) => c.id !== cardId)].slice(0, 120);
+          await writeJsonFileAtomic(indexFile, next);
+          return { savedMeta: meta, updatedIndex: next };
+        });
+
+        // 回写学生作品的 publishedGalleryId，并在看板摘要中标记已发布
+        const updatedRecord = await withFileLock(metaFile, async () => {
+          const { record: latest } = await readStudentRecord(storageRoot, targetStudentId);
+          if (!latest) return record;
+          const nextProjects = (latest.projects || []).map((p) =>
+            safeId(p.id) === safeId(targetProj.id)
+              ? { ...p, publishedGalleryId: cardId, publishedMeta: { title, icon, description } }
+              : p,
+          );
+          const nextRecord = {
+            ...latest,
+            updatedAt: Math.max(Date.now(), Number(latest.updatedAt || 0) + 1),
+            projects: nextProjects,
+          };
+          await writeJsonFileAtomic(metaFile, nextRecord);
+          return nextRecord;
+        });
+
+        const st = await ensureSummaryLoaded(storageRoot);
+        const prevSum = st.map[targetStudentId];
+        if (prevSum) {
+          const ids = [...new Set([cardId, ...(prevSum.publishedCardIds || [])])];
+          st.map[targetStudentId] = {
+            ...prevSum,
+            currentTitle: title,
+            publishedCount: ids.length,
+            publishedCardIds: ids,
+            lastStatus: 'published',
+          };
+          st.dirty = true;
+          await flushClassroomSummary(storageRoot);
+        }
+
+        const { projects } = await hydrateActiveVersionHtmls(storageRoot, targetStudentId, updatedRecord.projects || []);
+        return json({
+          ok: true,
+          card: toPublicGalleryCard(savedMeta, viewerKey),
+          gallery: updatedIndex.map((c) => toPublicGalleryCard(c, viewerKey)),
+          student: { ...updatedRecord, projects },
+        });
+      }
+
       const deleteStudentProjectMatch = subPath.match(/^\/api\/teacher\/students\/([^/]+)\/projects\/([^/]+)$/);
       if (deleteStudentProjectMatch && method === 'DELETE') {
         const targetStudentId = safeId(deleteStudentProjectMatch[1]);
