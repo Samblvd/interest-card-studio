@@ -356,6 +356,23 @@ function prompts(body, options = {}) {
     : '创作想法：\n' + idea;
   if (runtimeError) {
     userPrompt += '\n\n试玩时捕获的报错信息：\n' + runtimeError;
+    if (/Assignment to constant variable/i.test(runtimeError)) {
+      userPrompt += '\n（诊断提示：有 const 常量被重新赋值，请把相关变量的 const 声明改为 let）';
+    }
+    const lineMatch = base?.html && runtimeError.match(/第\s*(\d+)\s*行/);
+    if (lineMatch) {
+      const targetLine = Number(lineMatch[1]);
+      const lines = base.html.replace(/\r\n/g, '\n').split('\n');
+      if (targetLine >= 1 && targetLine <= lines.length) {
+        const start = Math.max(0, targetLine - 4);
+        const end = Math.min(lines.length, targetLine + 3);
+        const snippet = lines
+          .slice(start, end)
+          .map((l, i) => `${start + i + 1}${start + i + 1 === targetLine ? ' >>' : '   '}: ${l}`)
+          .join('\n');
+        userPrompt += '\n\n报错行附近源码定位：\n' + snippet;
+      }
+    }
   }
   return { systemPrompt, userPrompt };
 }

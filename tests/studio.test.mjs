@@ -4,10 +4,10 @@ import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handleApplicationApi } from '../server/app.cjs';
-import { inspectCard } from '../server/generation.cjs';
+import { checkJsSyntax, inspectCard } from '../server/generation.cjs';
 import { appendVersion, compactProjects, current, newProject, retainRecent, versionCount, versionIds } from '../src/lib/projects.ts';
 import { BADGE_CATALOG, evaluateBadges } from '../src/lib/badges.ts';
-import { buildStandaloneHtmlFile } from '../src/lib/card-sdk.ts';
+import { buildIframeSrcDoc, buildStandaloneHtmlFile, trialDocument } from '../src/lib/card-sdk.ts';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
@@ -107,6 +107,13 @@ test('保留两条进阶分支和可独立运行的下载文件', () => {
   assert.match(page, /sandbox="allow-scripts"/);
   assert.match(page, /let count=0/);
   assert.doesNotMatch(page, /allow-same-origin/);
+
+  // 注入的桥接脚本保持单行，不偏移学生源码行号，且注入后的全部 JS 语法完全合法
+  const multiLineHtml = '<!doctype html>\n<html>\n<head>\n<title>A</title>\n</head>\n<body>\n<script>\nlet x = 1;\n</script>\n</body>\n</html>';
+  for (const wrapped of [buildIframeSrcDoc(multiLineHtml, 'c1', '小明'), trialDocument(multiLineHtml)]) {
+    assert.equal(wrapped.split('\n').length, multiLineHtml.split('\n').length);
+    assert.equal(checkJsSyntax(wrapped), null);
+  }
 });
 
 test('宿主登录、班级隔离、展厅拆分存储、点赞去重与同学建议', async (t) => {

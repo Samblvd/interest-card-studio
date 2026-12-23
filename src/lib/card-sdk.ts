@@ -226,7 +226,9 @@ function buildOfflineFallbackScript(cardId: string): string {
 const policy = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'">`;
 
 function inject(html: string, script: string) {
-  const doc = html.replace(/^<!doctype\s+html>\s*(?:<!--[\s\S]*?-->\s*)*<html\b[^>]*>\s*(?:<!--[\s\S]*?-->\s*)*<head\b[^>]*>/i, (prefix) => prefix + policy + script);
+  // Collapse injected bridge script onto a single line so browser runtime error line numbers match the student's raw HTML 1-to-1.
+  const singleLineScript = script.replace(/\r?\n\s*/g, ' ');
+  const doc = html.replace(/^<!doctype\s+html>\s*(?:<!--[\s\S]*?-->\s*)*<html\b[^>]*>\s*(?:<!--[\s\S]*?-->\s*)*<head\b[^>]*>/i, (prefix) => prefix + policy + singleLineScript);
   return doc === html ? '<p>作品格式不完整。</p>' : doc;
 }
 
