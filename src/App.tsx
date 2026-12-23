@@ -126,7 +126,45 @@ function stageCapsules(versionCount: number): { label: string; template: string 
 const reason = (error: unknown) => (error instanceof Error ? error.message : '操作失败，请重试。');
 
 function login() {
-  window.frameElement?.dispatchEvent(new CustomEvent('rdfz:lesson-identity', { bubbles: true }));
+  window.parent.postMessage({ type: 'rdfz:lesson-identity' }, '*');
+}
+
+function AnonymousDraft() {
+  const storageKey = 'interest-card-studio:anonymous-draft';
+  const [draft, setDraft] = useState(() => {
+    try {
+      return localStorage.getItem(storageKey) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [saveFailed, setSaveFailed] = useState(false);
+  function change(value: string) {
+    setDraft(value);
+    try {
+      localStorage.setItem(storageKey, value);
+      setSaveFailed(false);
+    } catch {
+      setSaveFailed(true);
+    }
+  }
+  return (
+    <>
+      <p className="text-sm text-slate-500">
+        匿名草稿仅保存在本机；登录后的服务端记录分开保存，不会自动认领或上传匿名草稿。
+      </p>
+      <textarea
+        aria-label="匿名本地草稿"
+        maxLength={6000}
+        rows={4}
+        value={draft}
+        onChange={(event) => change(event.target.value)}
+        placeholder="可以先在这里记下创作想法，登录后再开始创作。"
+        className="w-full max-w-lg rounded-xl border border-slate-200 p-3 text-sm"
+      />
+      {saveFailed && <p role="alert">本机存储不可用，请自行复制保留草稿。</p>}
+    </>
+  );
 }
 
 export default function App() {
@@ -136,7 +174,6 @@ export default function App() {
 
   useEffect(() => {
     let controller: AbortController;
-    let snapshot: string | undefined;
     function refresh() {
       controller?.abort();
       controller = new AbortController();
@@ -150,12 +187,10 @@ export default function App() {
           if (!signal.aborted) setFailure(reason(error));
         });
     }
-    function receive(e: MessageEvent) {
-      if (e.origin !== location.origin || e.source !== parent || e.data?.type !== 'rdfz:lesson-identity-changed') return;
-      const next = JSON.stringify(e.data.student ?? null);
-      if (next === snapshot) return;
+    function receive(event: MessageEvent) {
+      // Parent may have another origin. Its notification only triggers a fresh server request.
+      if (event.source !== window.parent || event.data?.type !== 'rdfz:lesson-identity-changed') return;
       setSession(undefined);
-      snapshot = next;
       refresh();
     }
     window.addEventListener('message', receive);
@@ -182,7 +217,8 @@ export default function App() {
       <main className="center-state">
         <Artwork />
         <h1>兴趣卡工坊</h1>
-        <p className="text-sm text-slate-500">请先使用同学身份登录，作品与迭代历史会自动云端保存。</p>
+        <p className="text-sm text-slate-500">请使用平台身份登录，作品与迭代历史会自动云端保存。</p>
+        <AnonymousDraft />
         <button className="action primary" onClick={login}>
           学生登录
         </button>
@@ -972,10 +1008,15 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
         </span>
         {session.hosted && session.role === 'student' && (
           <button className="action account" onClick={login}>
-            {name} · 切换
+            学生登录 · {name} · 切换
           </button>
         )}
       </header>
+      {session.hosted && (
+        <p className="px-4 py-1 text-xs text-slate-500">
+          匿名本地草稿与已登录服务端记录分开保存，不自动认领；输入中的草稿仅保存在当前身份的本机缓存。
+        </p>
+      )}
 
       {syncState === 'offline' && (
         <div className="problem" role="alert">
