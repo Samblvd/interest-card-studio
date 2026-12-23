@@ -3,6 +3,16 @@ import { apiBase } from './platform-adapter';
 import { trialDocument } from './card-sdk';
 import type { CardVersion, StreamProgress } from '../types';
 
+export class GenerationError extends Error {
+  reason?: string;
+
+  constructor(message: string, reason?: string) {
+    super(message);
+    this.name = 'GenerationError';
+    this.reason = reason;
+  }
+}
+
 export class TrialFailedError extends Error {
   detail: string;
   failedHtml: string;
@@ -75,11 +85,13 @@ async function requestStreamGenerate(
     const contentType = res.headers.get('content-type') || '';
     if (!res.ok) {
       let message = '请求失败，请稍后重试。';
+      let reason: string | undefined;
       try {
         const errData = await res.json();
         if (typeof errData?.error === 'string') message = errData.error;
+        if (typeof errData?.reason === 'string') reason = errData.reason;
       } catch {}
-      throw new Error(message);
+      throw new GenerationError(message, reason);
     }
 
     if (!contentType.includes('text/event-stream') || !res.body) {
@@ -91,7 +103,7 @@ async function requestStreamGenerate(
     let buffer = '';
     let currentEvent = 'message';
     let donePayload: GeneratedCardPayload | null = null;
-    let streamError: string | null = null;
+    const errState: { value: { message: string; reason?: string } | null } = { value: null };
 
     const handleBlock = (block: string) => {
       const lines = block.split(/\r?\n/);
@@ -122,7 +134,10 @@ async function requestStreamGenerate(
       } else if (currentEvent === 'done') {
         donePayload = parsed as unknown as GeneratedCardPayload;
       } else if (currentEvent === 'error') {
-        streamError = typeof parsed.error === 'string' ? parsed.error : 'AI 暂时没有完成创作，请稍后重试。';
+        errState.value = {
+          message: typeof parsed.error === 'string' ? parsed.error : 'AI 暂时没有完成创作，请稍后重试。',
+          reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
+        };
       }
     };
 
@@ -143,7 +158,7 @@ async function requestStreamGenerate(
       reader.releaseLock();
     }
 
-    if (streamError) throw new Error(streamError);
+    if (errState.value) throw new GenerationError(errState.value.message, errState.value.reason);
     if (!donePayload) throw new Error('连接提前中断，请重试。');
     return donePayload;
   } catch (error) {

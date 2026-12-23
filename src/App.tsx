@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUp,
+  Award,
   ChartNoAxesColumn,
   Check,
   ChevronDown,
@@ -27,6 +28,7 @@ import {
   Undo2,
   Wrench,
 } from 'lucide-react';
+import { BadgeModal, EvolutionStrip } from './components/BadgeModal';
 import { CardPreviewFrame } from './components/CardPreviewFrame';
 import { GalleryView } from './components/GalleryView';
 import { CardDataModal, PublishModal } from './components/PublishModal';
@@ -34,14 +36,24 @@ import { TeacherDashboard } from './components/TeacherDashboard';
 import {
   apiBase,
   fetchCardDb,
+  fetchPulse,
   fetchWorkspace,
   fetchWorkspaceVersion,
+  reportBadgeCount,
   reportWorkspaceError,
   request,
   saveWorkspace,
   toggleResolveFeedback,
 } from './lib/platform-adapter';
-import { generate, TrialFailedError } from './lib/ai-service';
+import {
+  BADGE_CATALOG,
+  evaluateBadges,
+  loadBadgeFlags,
+  saveBadgeFlags,
+  type BadgeActionFlags,
+  type BadgeDef,
+} from './lib/badges';
+import { generate, GenerationError, TrialFailedError } from './lib/ai-service';
 import { buildStandaloneHtmlFile } from './lib/card-sdk';
 import {
   appendVersion,
@@ -61,6 +73,7 @@ import type {
   CardProject,
   GalleryCard,
   GalleryFeedbackItem,
+  PulseCardStats,
   Session,
   StreamProgress,
 } from './types';
@@ -201,6 +214,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   const [stage, setStage] = useState('');
   const [streamProgress, setStreamProgress] = useState<StreamProgress | null>(null);
   const [error, setError] = useState('');
+  const [errorReason, setErrorReason] = useState('');
   const [trialFixContext, setTrialFixContext] = useState<{ detail: string; failedHtml: string; idea: string } | null>(null);
   const [runtimeError, setRuntimeError] = useState('');
   const [loadingVersionId, setLoadingVersionId] = useState('');
@@ -217,6 +231,22 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   const [publishError, setPublishError] = useState('');
   const [notice, setNotice] = useState('');
   const [stats, setStats] = useState<CardDatabaseState>();
+
+  // Badges & 30s peer pulse state
+  const [badgeFlags, setBadgeFlags] = useState<BadgeActionFlags>(() => loadBadgeFlags(storageKey));
+  const [badgesOpen, setBadgesOpen] = useState(false);
+  const [badgeToast, setBadgeToast] = useState<BadgeDef | null>(null);
+  const [galleryCount, setGalleryCount] = useState(0);
+  const [myCards, setMyCards] = useState<PulseCardStats[]>([]);
+  const [mySocialStats, setMySocialStats] = useState({ feedbackGivenCount: 0, feedbackAdoptedCount: 0 });
+  const [peerAlert, setPeerAlert] = useState<{ cardId: string; cardTitle: string; authorName: string; content: string } | null>(null);
+  const pulseBaselineRef = useRef<{
+    initialized: boolean;
+    feedbackIds: Set<string>;
+    cardStats: Map<string, { likes: number; plays: number }>;
+  }>({ initialized: false, feedbackIds: new Set(), cardStats: new Map() });
+  const badgeInitRef = useRef(false);
+  const reportedBadgeCountRef = useRef(-1);
 
   const generation = useRef<AbortController | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -245,6 +275,128 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     return feedbackByCard[project.publishedGalleryId] || [];
   }, [feedbackByCard, project.publishedGalleryId]);
   const unresolvedFeedbackCount = projectFeedback.filter((f) => !f.resolved).length;
+
+  const unlockedBadges = useMemo(
+    () =>
+      evaluateBadges({
+        projects,
+        flags: badgeFlags,
+        myCards,
+        feedbackByCard,
+        feedbackGivenCount: mySocialStats.feedbackGivenCount,
+        feedbackAdoptedCount: mySocialStats.feedbackAdoptedCount,
+      }),
+    [projects, badgeFlags, myCards, feedbackByCard, mySocialStats],
+  );
+
+  function markBadgeFlag(patchFlags: Partial<BadgeActionFlags>) {
+    setBadgeFlags((prev) => {
+      const next = { ...prev, ...patchFlags };
+      saveBadgeFlags(storageKey, next);
+      return next;
+    });
+  }
+
+  // Persist unlocked badges, celebrate newly unlocked ones, and sync badge count to teacher dashboard
+  useEffect(() => {
+    const prevSet = new Set(badgeFlags.unlocked);
+    const newlyUnlocked = BADGE_CATALOG.filter((b) => unlockedBadges.has(b.id) && !prevSet.has(b.id));
+    if (newlyUnlocked.length > 0) {
+      const nextFlags: BadgeActionFlags = { ...badgeFlags, unlocked: [...unlockedBadges] };
+      setBadgeFlags(nextFlags);
+      saveBadgeFlags(storageKey, nextFlags);
+      if (badgeInitRef.current) {
+        setBadgeToast(newlyUnlocked[0]);
+      }
+    }
+    if (!badgeInitRef.current && syncState !== 'loading') {
+      badgeInitRef.current = true;
+    }
+    if (unlockedBadges.size > reportedBadgeCountRef.current && syncState !== 'loading') {
+      reportedBadgeCountRef.current = unlockedBadges.size;
+      void reportBadgeCount(unlockedBadges.size);
+    }
+  }, [unlockedBadges, badgeFlags, storageKey, syncState]);
+
+  useEffect(() => {
+    if (!badgeToast) return;
+    const timer = setTimeout(() => setBadgeToast(null), 5000);
+    return () => clearTimeout(timer);
+  }, [badgeToast]);
+
+  useEffect(() => {
+    if (!peerAlert) return;
+    const timer = setTimeout(() => setPeerAlert(null), 9000);
+    return () => clearTimeout(timer);
+  }, [peerAlert]);
+
+  // 30 秒静默轻量轮询（< 2 KB）：实时推送同学催更建议与展厅试玩动态
+  useEffect(() => {
+    let active = true;
+    async function pollPulse() {
+      if (!active || document.visibilityState === 'hidden' || generation.current) return;
+      try {
+        const res = await fetchPulse();
+        if (!active) return;
+        setGalleryCount(res.galleryCount);
+        setMyCards(res.myCards);
+        setMySocialStats(res.myStats);
+        if (Object.keys(res.feedbackByCard).length > 0) {
+          setFeedbackByCard((prev) => ({ ...prev, ...res.feedbackByCard }));
+        }
+
+        const base = pulseBaselineRef.current;
+        const currentFbIds = new Set<string>();
+        let newestFb: { cardId: string; cardTitle: string; authorName: string; content: string } | null = null;
+        const titleMap = new Map(res.myCards.map((c) => [c.id, c.title]));
+
+        for (const [cardId, list] of Object.entries(res.feedbackByCard)) {
+          for (const item of list) {
+            currentFbIds.add(item.id);
+            if (base.initialized && !base.feedbackIds.has(item.id) && item.authorId !== session.id) {
+              newestFb = {
+                cardId,
+                cardTitle: titleMap.get(cardId) || '你的作品',
+                authorName: item.authorName,
+                content: item.content,
+              };
+            }
+          }
+        }
+
+        if (base.initialized) {
+          if (newestFb) {
+            setPeerAlert(newestFb);
+          } else {
+            for (const c of res.myCards) {
+              const old = base.cardStats.get(c.id);
+              if (old && (c.likes > old.likes || c.plays >= old.plays + 2)) {
+                setNotice(`🎉 你的《${c.title}》刚收获了同学试玩（${c.plays} 次试玩 · ${c.likes} 赞）！`);
+                break;
+              }
+            }
+          }
+        }
+
+        base.initialized = true;
+        base.feedbackIds = currentFbIds;
+        base.cardStats = new Map(res.myCards.map((c) => [c.id, { likes: c.likes, plays: c.plays }]));
+      } catch {}
+    }
+
+    const initialTimer = setTimeout(() => void pollPulse(), 1800);
+    const interval = setInterval(() => void pollPulse(), 30_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void pollPulse();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      active = false;
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [session.id]);
 
   function cacheProjects() {
     if (saved.blocked) return;
@@ -422,6 +574,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     stop();
     setGallery(undefined);
     setError('');
+    setErrorReason('');
     setTrialFixContext(null);
     setRuntimeError('');
     setExpanded(false);
@@ -441,6 +594,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     }
     stop();
     setError('');
+    setErrorReason('');
     setTrialFixContext(null);
     setRuntimeError('');
     patch({ activeVersionId: id }, true);
@@ -450,6 +604,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   function fillPrompt(text: string) {
     patch({ draft: text });
     setError('');
+    setErrorReason('');
     setTrialFixContext(null);
     requestAnimationFrame(() => {
       const el = input.current;
@@ -470,6 +625,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     const controller = new AbortController();
     generation.current = controller;
     setError('');
+    setErrorReason('');
     setTrialFixContext(null);
     setRuntimeError('');
     setExpanded(false);
@@ -507,18 +663,33 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
         options?.errorContext,
       );
       if (controller.signal.aborted) return;
-      const nextProjects = [appendVersion(projectsRef.current[0], next), ...projectsRef.current.slice(1)];
+      const curProj = projectsRef.current[0];
+      const wasBranched = Boolean(
+        curProj.activeVersionId &&
+          curProj.versions.length > 1 &&
+          curProj.activeVersionId !== curProj.versions.at(-1)?.id,
+      );
+      const nextProjects = [appendVersion(curProj, next), ...projectsRef.current.slice(1)];
       updateProjects(nextProjects, true);
+      if (wasBranched || options?.errorContext || badgeFlags.adoptedFeedback) {
+        markBadgeFlag({
+          ...(wasBranched ? { branched: true } : {}),
+          ...(options?.errorContext ? { bugFixed: true } : {}),
+          ...(badgeFlags.adoptedFeedback ? { updatedAfterAdopt: true } : {}),
+        });
+      }
       setMobilePreview(true);
     } catch (err) {
       if (controller.signal.aborted) return;
       if (err instanceof TrialFailedError) {
         setError(err.message);
+        setErrorReason('trial');
         setTrialFixContext({ detail: err.detail, failedHtml: err.failedHtml, idea });
         void reportWorkspaceError('试运行报错：' + err.detail, idea);
       } else {
         const msg = reason(err);
         setError(msg);
+        setErrorReason(err instanceof GenerationError && err.reason ? err.reason : '');
       }
     } finally {
       if (controller === generation.current) {
@@ -554,6 +725,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     link.download = version.title.replace(/[\\/:*?"<>|]/g, '_') + '-V' + number(version.id) + '.html';
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    markBadgeFlag({ downloaded: true });
   }
 
   async function publish(fields: Pick<GalleryCard, 'title' | 'icon' | 'description'>) {
@@ -576,6 +748,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
       );
       setModal(false);
       setNotice('已发布到全班展厅，快去看看同学的作品吧！');
+      if (badgeFlags.adoptedFeedback) markBadgeFlag({ updatedAfterAdopt: true });
     } catch (err) {
       setPublishError(reason(err));
     } finally {
@@ -613,6 +786,8 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     const cardId = project.publishedGalleryId;
     fillPrompt(`同学（${item.authorName}）的改进建议：${item.content}。请帮我实现这个改进`);
     setShowFeedbackPanel(false);
+    setPeerAlert(null);
+    markBadgeFlag({ adoptedFeedback: true });
     if (cardId && !item.resolved) {
       try {
         const res = await toggleResolveFeedback(cardId, item.id);
@@ -719,6 +894,21 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
               <Wrench className="h-3.5 w-3.5" /> 让 AI 自动修复
             </button>
           )}
+          {!trialFixContext && errorReason === 'truncated' && version && (
+            <button
+              type="button"
+              onClick={() =>
+                void runGeneration({
+                  overrideIdea:
+                    '请先精简整理代码结构（合并重复样式和冗余逻辑、删除多余注释），保留全部核心玩法与画面，同时顺便完成：' +
+                    project.draft.trim(),
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+            >
+              <Sparkles className="h-3.5 w-3.5" /> 先精简代码再继续
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -760,10 +950,19 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
               新建
             </button>
             <button className="action" disabled={!!stage || galleryPending} onClick={openGallery}>
-              {galleryPending ? '读取中…' : '全班展厅'}
+              {galleryPending ? '读取中…' : galleryCount > 0 ? `全班展厅 (${galleryCount})` : '全班展厅'}
             </button>
           </>
         )}
+        <button
+          type="button"
+          className="action !bg-amber-50 !text-amber-800 hover:!bg-amber-100"
+          onClick={() => setBadgesOpen(true)}
+          title="查看我收集的工坊徽章"
+        >
+          <Award className="text-amber-500" />
+          徽章 {unlockedBadges.size}/{BADGE_CATALOG.length}
+        </button>
         <span
           className="hidden items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs text-slate-500 sm:inline-flex"
           title={syncState === 'saved' ? '作品已同步到云端，正在输入的草稿仅保存在本机' : '保存状态'}
@@ -801,16 +1000,61 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
           {notice}
         </div>
       )}
+      {badgeToast && (
+        <button
+          type="button"
+          onClick={() => {
+            setBadgeToast(null);
+            setBadgesOpen(true);
+          }}
+          className="fixed left-1/2 top-16 z-60 flex -translate-x-1/2 items-center gap-2.5 rounded-2xl border border-amber-300 bg-gradient-to-r from-amber-50 via-white to-indigo-50 px-4 py-2.5 text-left shadow-xl transition hover:scale-[1.02]"
+        >
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-100 text-xl">{badgeToast.icon}</span>
+          <div>
+            <div className="text-xs font-bold text-amber-800">🏅 解锁新徽章 · {badgeToast.name}</div>
+            <div className="text-[11px] text-slate-600">{badgeToast.desc}</div>
+          </div>
+        </button>
+      )}
+      {peerAlert && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-4 py-2 text-xs text-indigo-900">
+          <span className="flex items-center gap-1.5">
+            <MessageSquare className="h-4 w-4 shrink-0 text-indigo-600" />
+            <strong>{peerAlert.authorName}</strong> 刚给你的《{peerAlert.cardTitle}》提了建议：「{peerAlert.content}」
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setGallery(undefined);
+                setShowFeedbackPanel(true);
+                setPeerAlert(null);
+              }}
+              className="rounded-lg bg-indigo-600 px-2.5 py-1 font-semibold text-white hover:bg-indigo-700"
+            >
+              查看并采纳
+            </button>
+            <button type="button" onClick={() => setPeerAlert(null)} className="rounded-lg px-2 py-1 text-indigo-600 hover:bg-indigo-100">
+              知道了
+            </button>
+          </div>
+        </div>
+      )}
 
       {gallery ? (
         <GalleryView
           cards={gallery}
           playerName={name}
+          currentUserId={session.id}
           onToggleLike={(id) => interact(id, 'like')}
           onRecordPlay={(id) => interact(id, 'play')}
-          onRemixCard={(card) => openProject(newProject(card))}
+          onRemixCard={(card) => {
+            markBadgeFlag({ remixed: true });
+            openProject(newProject(card));
+          }}
           onFeedbackAdded={(cardId, count) => {
             setGallery((list) => list?.map((c) => (c.id === cardId ? { ...c, feedbackCount: count } : c)));
+            setMySocialStats((prev) => ({ ...prev, feedbackGivenCount: prev.feedbackGivenCount + 1 }));
           }}
         />
       ) : !version ? (
@@ -865,6 +1109,12 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
                 试玩
               </button>
             </div>
+            <EvolutionStrip
+              projectTotalVersions={total}
+              isPublished={Boolean(project.publishedGalleryId)}
+              unlockedIds={unlockedBadges}
+              onOpenBadges={() => setBadgesOpen(true)}
+            />
 
             {showFeedbackPanel && projectFeedback.length > 0 && (
               <div className="max-h-56 overflow-y-auto border-b border-indigo-100 bg-indigo-50/40 p-3">
@@ -1080,6 +1330,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
           {stats && <CardDataModal open cardTitle={version.title} dbState={stats} onClose={() => setStats(undefined)} />}
         </main>
       )}
+      <BadgeModal open={badgesOpen} unlockedIds={unlockedBadges} onClose={() => setBadgesOpen(false)} />
     </div>
   );
 }

@@ -85,6 +85,25 @@ export interface WorkspaceResponse {
   feedbackByCard: Record<string, GalleryFeedbackItem[]>;
 }
 
+export interface PulseCardStats {
+  id: string;
+  title: string;
+  likes: number;
+  plays: number;
+  feedbackCount: number;
+  versionNumber?: number;
+}
+
+export interface PulseResponse {
+  galleryCount: number;
+  myCards: PulseCardStats[];
+  feedbackByCard: Record<string, GalleryFeedbackItem[]>;
+  myStats: {
+    feedbackGivenCount: number;
+    feedbackAdoptedCount: number;
+  };
+}
+
 export interface StreamProgress {
   stage: 'thinking' | 'writing_summary' | 'writing_code' | 'validating';
   chars: number;
@@ -109,6 +128,9 @@ export interface TeacherStudentSummary {
   needsAttention: boolean;
   publishedCount: number;
   publishedCardIds: string[];
+  feedbackGivenCount?: number;
+  feedbackAdoptedCount?: number;
+  badgeCount?: number;
 }
 
 export interface TeacherOverview {

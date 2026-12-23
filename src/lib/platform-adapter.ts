@@ -5,6 +5,7 @@ import type {
   GalleryCard,
   GalleryFeedbackItem,
   LeaderboardEntry,
+  PulseResponse,
   TeacherOverview,
   TeacherStudentDetail,
   WorkspaceResponse,
@@ -67,6 +68,14 @@ export function fetchWorkspaceVersion(id: string, signal?: AbortSignal) {
 
 export function reportWorkspaceError(error: string, prompt?: string) {
   return request<{ ok: boolean }>('workspace/error', { error, prompt }).catch(() => ({ ok: false }));
+}
+
+export function fetchPulse(signal?: AbortSignal) {
+  return request<PulseResponse>('pulse', undefined, signal);
+}
+
+export function reportBadgeCount(count: number) {
+  return request<{ ok: boolean }>('workspace/badges', { count }).catch(() => ({ ok: false }));
 }
 
 export function fetchGalleryDetail(id: string) {

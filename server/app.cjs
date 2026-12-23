@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const http = require('node:http');
 const { Readable } = require('node:stream');
-const { prompts, inspectCard, validCard } = require('./generation.cjs');
+const { prompts, inspectCard, stitchContinuation, validCard } = require('./generation.cjs');
 
 const writeQueues = new Map();
 const activeGenerations = new Set();
@@ -179,8 +179,8 @@ function sleepWithSignal(ms, signal) {
   });
 }
 
-async function callPlatformOrEnvModel({ request, runtimeServices, systemPrompt, userPrompt }) {
-  const messages = [
+async function callPlatformOrEnvModel({ request, runtimeServices, systemPrompt, userPrompt, messages: explicitMessages }) {
+  const messages = explicitMessages || [
     { role: 'system', content: systemPrompt },
     { role: 'user', content: userPrompt },
   ];
@@ -220,8 +220,8 @@ async function callPlatformOrEnvModel({ request, runtimeServices, systemPrompt, 
   return String(data?.choices?.[0]?.message?.content || '').trim();
 }
 
-async function* streamPlatformOrEnvModel({ request, runtimeServices, systemPrompt, userPrompt }) {
-  const messages = [
+async function* streamPlatformOrEnvModel({ request, runtimeServices, systemPrompt, userPrompt, messages: explicitMessages }) {
+  const messages = explicitMessages || [
     { role: 'system', content: systemPrompt },
     { role: 'user', content: userPrompt },
   ];
@@ -241,7 +241,7 @@ async function* streamPlatformOrEnvModel({ request, runtimeServices, systemPromp
   }
 
   if (runtimeServices && typeof runtimeServices.chatCompletion === 'function') {
-    const content = await callPlatformOrEnvModel({ request, runtimeServices, systemPrompt, userPrompt });
+    const content = await callPlatformOrEnvModel({ request, runtimeServices, messages });
     if (content) yield content;
     return;
   }
@@ -315,15 +315,17 @@ function mapInspectFailure(reason) {
 
 function extractStreamingProgress(buffer) {
   const docIdx = buffer.search(/<!doctype\s+html>/i);
+  const patchIdx = buffer.search(/<{4,}\s*SEARCH/i);
+  const codeIdx = docIdx >= 0 && patchIdx >= 0 ? Math.min(docIdx, patchIdx) : Math.max(docIdx, patchIdx);
   const fenceIdx = buffer.indexOf('```');
-  const cut = docIdx >= 0 ? (fenceIdx >= 0 ? Math.min(docIdx, fenceIdx) : docIdx) : fenceIdx;
+  const cut = codeIdx >= 0 ? (fenceIdx >= 0 ? Math.min(codeIdx, fenceIdx) : codeIdx) : fenceIdx;
   const rawPreview = (cut >= 0 ? buffer.slice(0, cut) : buffer)
     .replace(/^(?:[-*•]\s*)?(?:本次变化|本次改动|改动说明|变化)[：:]\s*/gm, '')
     .trim()
     .slice(0, 140);
 
   let stage = 'thinking';
-  if (docIdx >= 0) {
+  if (codeIdx >= 0) {
     stage = 'writing_code';
   } else if (rawPreview.length > 0) {
     stage = 'writing_summary';
@@ -397,6 +399,9 @@ async function updateClassroomSummary(storageRoot, actor, updater) {
     lastActiveAt: Date.now(),
     publishedCount: 0,
     publishedCardIds: [],
+    feedbackGivenCount: 0,
+    feedbackAdoptedCount: 0,
+    badgeCount: 0,
   };
   const next = updater({
     ...prev,
@@ -842,6 +847,65 @@ async function handleApplicationApi(input) {
       return json({ ok: true });
     }
 
+    // 轻量 30 秒轮询心跳（< 2 KB，只读零锁）：实时推送同学建议、展厅人气与本人互动统计
+    if (subPath === '/api/pulse' && method === 'GET') {
+      if (!storageRoot) {
+        return json({
+          galleryCount: 0,
+          myCards: [],
+          feedbackByCard: {},
+          myStats: { feedbackGivenCount: 0, feedbackAdoptedCount: 0 },
+        });
+      }
+      const [index, summaryMap] = await Promise.all([
+        readGalleryIndex(storageRoot),
+        readClassroomSummaryMap(storageRoot),
+      ]);
+      const studentKey = safeId(viewerKey);
+      const meSummary = summaryMap[studentKey] || {};
+      const myCardIds = new Set(Array.isArray(meSummary.publishedCardIds) ? meSummary.publishedCardIds : []);
+      const myCards = index
+        .filter((c) => (actor.id && c.authorId === actor.id) || myCardIds.has(c.id))
+        .map((c) => ({
+          id: c.id,
+          title: c.title,
+          likes: c.likes,
+          plays: c.plays,
+          feedbackCount: c.feedbackCount || 0,
+          versionNumber: c.versionNumber,
+        }));
+
+      const feedbackByCard = {};
+      await Promise.all(
+        myCards.map(async (c) => {
+          const list = await readJsonFile(galleryFeedbackPath(storageRoot, c.id), []);
+          if (Array.isArray(list) && list.length) feedbackByCard[c.id] = list;
+        }),
+      );
+
+      return json({
+        galleryCount: index.length,
+        myCards,
+        feedbackByCard,
+        myStats: {
+          feedbackGivenCount: Number(meSummary.feedbackGivenCount || 0),
+          feedbackAdoptedCount: Number(meSummary.feedbackAdoptedCount || 0),
+        },
+      });
+    }
+
+    // 同步学生已解锁徽章数量至教师看板（轻量内存聚合，零锁竞争）
+    if (subPath === '/api/workspace/badges' && method === 'POST') {
+      if (!storageRoot) return json({ ok: true });
+      const body = await readJsonBody(request, 8 * 1024);
+      const count = Math.max(0, Math.min(50, Math.trunc(Number(body.count || 0))));
+      await updateClassroomSummary(storageRoot, actor, (prev) => ({
+        ...prev,
+        badgeCount: Math.max(Number(prev.badgeCount || 0), count),
+      }));
+      return json({ ok: true });
+    }
+
     // 3. AI 生成与连续迭代（SSE 流式 + 瞬时拥堵自动退避重试 + 每人单飞保护）
     if (subPath === '/api/ai/generate' && method === 'POST') {
       const body = await readJsonBody(request, 2 * 1024 * 1024);
@@ -857,6 +921,10 @@ async function handleApplicationApi(input) {
       const wantsStream =
         body.stream === true || String(request.headers.get('accept') || '').includes('text/event-stream');
 
+      const baseHtml = typeof body?.base?.html === 'string' ? body.base.html : undefined;
+      const CONTINUE_INSTRUCTION =
+        '上一条输出被截断了。请紧接着上面的最后一个字符继续输出剩余代码，直到结束标记（</html> 或 >>>> REPLACE），不要重复已输出部分，不要加多余解释。';
+
       if (!wantsStream) {
         activeGenerations.add(inflightKey);
         try {
@@ -867,8 +935,48 @@ async function handleApplicationApi(input) {
             totalGenerations: (prev.totalGenerations || 0) + 1,
           }));
 
-          const content = await callPlatformOrEnvModel({ request, runtimeServices, ...inputPrompts });
-          const inspected = inspectCard(content);
+          const startedAt = Date.now();
+          let activePrompts = inputPrompts;
+          let fullText = await callPlatformOrEnvModel({ request, runtimeServices, ...activePrompts });
+          let inspected = inspectCard(fullText, baseHtml);
+
+          // 1. 截断自动续写拼接（最多 1 次）
+          if (!inspected.ok && inspected.reason === 'truncated' && !request.signal?.aborted && Date.now() - startedAt < 75_000) {
+            const tail = await callPlatformOrEnvModel({
+              request,
+              runtimeServices,
+              messages: [
+                { role: 'system', content: activePrompts.systemPrompt },
+                { role: 'user', content: activePrompts.userPrompt },
+                { role: 'assistant', content: fullText },
+                { role: 'user', content: CONTINUE_INSTRUCTION },
+              ],
+            });
+            fullText = stitchContinuation(fullText, tail);
+            inspected = inspectCard(fullText, baseHtml);
+          }
+
+          // 2. 补丁未命中时自动切换精简整页模式重试 1 次
+          if (!inspected.ok && inspected.reason === 'patch_mismatch' && baseHtml && !request.signal?.aborted && Date.now() - startedAt < 65_000) {
+            activePrompts = prompts(body, { forceFullHtml: true });
+            fullText = await callPlatformOrEnvModel({ request, runtimeServices, ...activePrompts });
+            inspected = inspectCard(fullText, baseHtml);
+            if (!inspected.ok && inspected.reason === 'truncated' && !request.signal?.aborted && Date.now() - startedAt < 90_000) {
+              const tail = await callPlatformOrEnvModel({
+                request,
+                runtimeServices,
+                messages: [
+                  { role: 'system', content: activePrompts.systemPrompt },
+                  { role: 'user', content: activePrompts.userPrompt },
+                  { role: 'assistant', content: fullText },
+                  { role: 'user', content: CONTINUE_INSTRUCTION },
+                ],
+              });
+              fullText = stitchContinuation(fullText, tail);
+              inspected = inspectCard(fullText, baseHtml);
+            }
+          }
+
           if (!inspected.ok) {
             const msg = mapInspectFailure(inspected.reason);
             void updateClassroomSummary(storageRoot, actor, (prev) => ({
@@ -903,7 +1011,7 @@ async function handleApplicationApi(input) {
         }
       }
 
-      // SSE 流式路径（内置 1 次随机抖动拥堵重试，防止 30 人高峰期惊群）
+      // SSE 流式路径（内置拥堵重试 + 截断自动续写 + 补丁兜底）
       activeGenerations.add(inflightKey);
       const encoder = new TextEncoder();
       const stream = new ReadableStream({
@@ -926,6 +1034,25 @@ async function handleApplicationApi(input) {
             }
           }, 8000);
 
+          const streamCollect = async (callArgs, prefixChars = 0, fixedNote = '') => {
+            let text = '';
+            let lastEmit = 0;
+            let lastStage = 'thinking';
+            for await (const chunk of streamPlatformOrEnvModel(callArgs)) {
+              text += chunk;
+              const now = Date.now();
+              const prog = fixedNote
+                ? { stage: 'writing_code', chars: prefixChars + text.length, summaryPreview: fixedNote }
+                : extractStreamingProgress(text);
+              if (prog.stage !== lastStage || now - lastEmit >= 180) {
+                lastStage = prog.stage;
+                lastEmit = now;
+                sendEvent('progress', prog);
+              }
+            }
+            return text;
+          };
+
           try {
             void updateClassroomSummary(storageRoot, actor, (prev) => ({
               ...prev,
@@ -936,23 +1063,13 @@ async function handleApplicationApi(input) {
 
             sendEvent('progress', { stage: 'thinking', chars: 0, summaryPreview: '' });
 
+            let activePrompts = inputPrompts;
             let fullText = '';
-            let lastEmit = 0;
-            let lastStage = 'thinking';
             const startedAt = Date.now();
 
             for (let attempt = 0; attempt < 2; attempt += 1) {
               try {
-                for await (const chunk of streamPlatformOrEnvModel({ request, runtimeServices, ...inputPrompts })) {
-                  fullText += chunk;
-                  const now = Date.now();
-                  const prog = extractStreamingProgress(fullText);
-                  if (prog.stage !== lastStage || now - lastEmit >= 180) {
-                    lastStage = prog.stage;
-                    lastEmit = now;
-                    sendEvent('progress', prog);
-                  }
-                }
+                fullText = await streamCollect({ request, runtimeServices, ...activePrompts });
                 break;
               } catch (err) {
                 const canRetry =
@@ -980,8 +1097,60 @@ async function handleApplicationApi(input) {
               return;
             }
 
+            let inspected = inspectCard(fullText, baseHtml);
+
+            // 1. 截断自动续写拼接（最多 1 次，无缝救回超长作品）
+            if (!inspected.ok && inspected.reason === 'truncated' && !request.signal?.aborted && Date.now() - startedAt < 75_000) {
+              const note = '作品内容较丰富，AI 正在自动续写收尾…';
+              sendEvent('progress', { stage: 'writing_code', chars: fullText.length, summaryPreview: note });
+              const tail = await streamCollect(
+                {
+                  request,
+                  runtimeServices,
+                  messages: [
+                    { role: 'system', content: activePrompts.systemPrompt },
+                    { role: 'user', content: activePrompts.userPrompt },
+                    { role: 'assistant', content: fullText },
+                    { role: 'user', content: CONTINUE_INSTRUCTION },
+                  ],
+                },
+                fullText.length,
+                note,
+              );
+              fullText = stitchContinuation(fullText, tail);
+              inspected = inspectCard(fullText, baseHtml);
+            }
+
+            // 2. 补丁未命中时自动切换精简整页模式重试 1 次
+            if (!inspected.ok && inspected.reason === 'patch_mismatch' && baseHtml && !request.signal?.aborted && Date.now() - startedAt < 65_000) {
+              const note = '正在自动切换整页精简模式确保改动完整…';
+              sendEvent('progress', { stage: 'writing_code', chars: 0, summaryPreview: note });
+              activePrompts = prompts(body, { forceFullHtml: true });
+              fullText = await streamCollect({ request, runtimeServices, ...activePrompts }, 0, note);
+              inspected = inspectCard(fullText, baseHtml);
+              if (!inspected.ok && inspected.reason === 'truncated' && !request.signal?.aborted && Date.now() - startedAt < 95_000) {
+                const contNote = '正在自动续写收尾…';
+                sendEvent('progress', { stage: 'writing_code', chars: fullText.length, summaryPreview: contNote });
+                const tail = await streamCollect(
+                  {
+                    request,
+                    runtimeServices,
+                    messages: [
+                      { role: 'system', content: activePrompts.systemPrompt },
+                      { role: 'user', content: activePrompts.userPrompt },
+                      { role: 'assistant', content: fullText },
+                      { role: 'user', content: CONTINUE_INSTRUCTION },
+                    ],
+                  },
+                  fullText.length,
+                  contNote,
+                );
+                fullText = stitchContinuation(fullText, tail);
+                inspected = inspectCard(fullText, baseHtml);
+              }
+            }
+
             sendEvent('progress', { stage: 'validating', chars: fullText.length, summaryPreview: '' });
-            const inspected = inspectCard(fullText);
             if (!inspected.ok) {
               const msg = mapInspectFailure(inspected.reason);
               void updateClassroomSummary(storageRoot, actor, (prev) => ({
@@ -1196,6 +1365,11 @@ async function handleApplicationApi(input) {
         await writeJsonFileAtomic(indexFile, next);
       });
 
+      void updateClassroomSummary(storageRoot, actor, (prev) => ({
+        ...prev,
+        feedbackGivenCount: Number(prev.feedbackGivenCount || 0) + 1,
+      }));
+
       return json({ item, feedback: feedbackList });
     }
 
@@ -1212,14 +1386,23 @@ async function handleApplicationApi(input) {
       }
 
       const fbFile = galleryFeedbackPath(storageRoot, targetId);
+      let becameResolved = false;
       const feedbackList = await withFileLock(fbFile, async () => {
         const existing = await readJsonFile(fbFile, []);
-        const next = (Array.isArray(existing) ? existing : []).map((f) =>
-          f.id === fbId ? { ...f, resolved: !f.resolved } : f,
-        );
+        const next = (Array.isArray(existing) ? existing : []).map((f) => {
+          if (f.id !== fbId) return f;
+          if (!f.resolved) becameResolved = true;
+          return { ...f, resolved: !f.resolved };
+        });
         await writeJsonFileAtomic(fbFile, next);
         return next;
       });
+      if (becameResolved) {
+        void updateClassroomSummary(storageRoot, actor, (prev) => ({
+          ...prev,
+          feedbackAdoptedCount: Number(prev.feedbackAdoptedCount || 0) + 1,
+        }));
+      }
       return json({ feedback: feedbackList });
     }
 

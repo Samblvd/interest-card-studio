@@ -306,7 +306,7 @@ export function TeacherDashboard({ session }: { session: Session }) {
                       <th className="px-4 py-3 font-semibold">学生</th>
                       <th className="px-4 py-3 font-semibold">状态</th>
                       <th className="px-4 py-3 font-semibold">当前作品</th>
-                      <th className="px-4 py-3 font-semibold">迭代数</th>
+                      <th className="px-4 py-3 font-semibold">迭代 / 徽章</th>
                       <th className="px-4 py-3 font-semibold">最近一次想法 / 报错</th>
                       <th className="px-4 py-3 font-semibold">活跃时间</th>
                       <th className="px-4 py-3 text-right font-semibold">操作</th>
@@ -340,7 +340,12 @@ export function TeacherDashboard({ session }: { session: Session }) {
                         </td>
                         <td className="whitespace-nowrap px-4 py-3">
                           <span className="font-bold text-indigo-600">{s.totalVersions}</span> 版
-                          <span className="ml-1 text-slate-400">/ {s.totalGenerations} 次请求</span>
+                          <span className="ml-1 text-slate-400">/ {s.totalGenerations} 次</span>
+                          {Number(s.badgeCount || 0) > 0 && (
+                            <span className="ml-1.5 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700">
+                              🏅 {s.badgeCount}/12
+                            </span>
+                          )}
                         </td>
                         <td className="max-w-[280px] px-4 py-3">
                           {s.lastError ? (

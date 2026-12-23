@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { handleApplicationApi } from '../server/app.cjs';
 import { inspectCard } from '../server/generation.cjs';
 import { appendVersion, compactProjects, current, newProject, retainRecent, versionCount, versionIds } from '../src/lib/projects.ts';
+import { BADGE_CATALOG, evaluateBadges } from '../src/lib/badges.ts';
 import { buildStandaloneHtmlFile } from '../src/lib/card-sdk.ts';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -302,6 +303,119 @@ test('当前版在窗口外时额外保留，分叉沿用原编号，过期星�
   assert.equal((await save(missing, latest.updatedAt)).status, 500);
   assert.deepEqual(await read(), latest);
   assert.equal((await call('workspace/version/v6', undefined, undefined, ctx)).status, 200);
+});
+
+test('实时脉搏 /api/pulse、12 枚徽章判定与教师看板徽章统计', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'studio-badges-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  t.mock.property(process, 'env', { RDFZ_APPLICATION_TOKEN: 'testing' });
+
+  const alice = { student: { studentId: 'stu_a', name: '小明', className: '初二科学营' }, dataScope: { mode: 'class', dataRoot: root } };
+  const bob = { student: { studentId: 'stu_b', name: '小红', className: '初二科学营' }, dataScope: { mode: 'class', dataRoot: root } };
+  const teacher = { teacher: { userId: 'tch_1', classes: [{ id: 'c1', name: '初二科学营' }] }, dataScope: { mode: 'class', dataRoot: root } };
+
+  // 小明发布作品，小红留 2 条建议
+  assert.equal((await call('gallery', { id: 'card_a', title: '橘猫冲浪', html, versionNumber: 3 }, undefined, alice)).status, 200);
+  assert.equal((await call('gallery/card_a/feedback', { content: '加一个加速道具！' }, undefined, bob)).status, 200);
+  assert.equal((await call('gallery/card_a/feedback', { content: '背景可以加点辣椒粒子' }, undefined, bob)).status, 200);
+
+  // 小明轮询 /api/pulse 收到新建议，小红轮询 /api/pulse 看到自己给出 2 条建议
+  const pulseAlice = await (await call('pulse', undefined, undefined, alice)).json();
+  assert.equal(pulseAlice.galleryCount, 1);
+  assert.equal(pulseAlice.feedbackByCard.card_a.length, 2);
+  const pulseBob = await (await call('pulse', undefined, undefined, bob)).json();
+  assert.equal(pulseBob.myStats.feedbackGivenCount, 2);
+
+  // 徽章判定覆盖 12 枚（且验证早期解锁的徽章在旧版淘汰后依然永久保留）
+  let proj = newProject();
+  let persistedUnlocked = [];
+  for (let i = 1; i <= 12; i += 1) {
+    proj = appendVersion(proj, {
+      id: 'v' + i,
+      title: '橘猫冲浪',
+      summary: '改进',
+      prompt: i === 2 ? '修复穿墙问题' : i === 4 ? '加一个参数实验室滑块' : '迭代' + i,
+      html: i === 4 ? html.replace('<button>', '<input type="range" min="1" max="10"><button>') : html,
+      starred: i === 12,
+    });
+    const stepSet = evaluateBadges({
+      projects: [proj],
+      flags: { unlocked: persistedUnlocked, downloaded: false, branched: false, remixed: false, bugFixed: false, adoptedFeedback: false, updatedAfterAdopt: false },
+      myCards: [],
+      feedbackByCard: {},
+      feedbackGivenCount: 0,
+      feedbackAdoptedCount: 0,
+    });
+    persistedUnlocked = [...stepSet];
+  }
+  const unlocked = evaluateBadges({
+    projects: [{ ...proj, publishedGalleryId: 'card_a' }, appendVersion(newProject(), { id: 'p2v1', title: '二号', summary: 's', prompt: 'p', html })],
+    flags: { unlocked: persistedUnlocked, downloaded: true, branched: true, remixed: false, bugFixed: true, adoptedFeedback: true, updatedAfterAdopt: true },
+    myCards: pulseAlice.myCards,
+    feedbackByCard: pulseAlice.feedbackByCard,
+    feedbackGivenCount: 2,
+    feedbackAdoptedCount: 1,
+  });
+  assert.equal(unlocked.size, BADGE_CATALOG.length);
+
+  // 上报徽章数到教师看板
+  assert.equal((await call('workspace/badges', { count: unlocked.size }, undefined, alice)).status, 200);
+  const ov = await (await call('teacher/overview', undefined, undefined, teacher)).json();
+  const aliceRow = ov.students.find((s) => s.studentId === 'stu_a');
+  assert.equal(aliceRow.badgeCount, 12);
+});
+
+test('精准补丁模式、截断自动续写与补丁未命中整页兜底', async () => {
+  // 1. 精准 SEARCH/REPLACE 补丁直接修改已有网页，无需重写全文
+  const patchRes = await call(
+    'ai/generate',
+    { idea: '把按钮文字改成出发', base: { id: 'v1', html } },
+    async () => ({
+      content: '本次变化：把按钮改成了出发。\n下一步：加粒子 | 加关卡\n<<<< SEARCH\n<button>开始</button>\n====\n<button>出发</button>\n>>>> REPLACE',
+    }),
+  );
+  assert.equal(patchRes.status, 200);
+  const patched = await patchRes.json();
+  assert.match(patched.html, /<button>出发<\/button>/);
+  assert.deepEqual(patched.nextSteps, ['加粒子', '加关卡']);
+
+  // 2. 整页输出被截断时，SSE 自动续写拼接并去重重叠行
+  let contCalls = 0;
+  const contServices = {
+    async *chatCompletionStream() {
+      contCalls += 1;
+      if (contCalls === 1) {
+        yield '本次变化：做好了超长作品。\n```html\n<!doctype html><html><head><title>大作</title></head><body>\n<button>开始</button>\n<script>\nlet score = 0;';
+      } else {
+        yield 'let score = 0;\nscore += 1;\n</script></body></html>\n```';
+      }
+    },
+  };
+  const sseRes = await call('ai/generate', { idea, stream: true }, contServices, {}, 'POST', {
+    Accept: 'text/event-stream',
+  });
+  const sseText = await sseRes.text();
+  assert.equal(contCalls, 2);
+  assert.match(sseText, /自动续写收尾/);
+  assert.match(sseText, /event: done/);
+  assert.match(sseText, /score \+= 1;/);
+
+  // 3. 补丁未命中时自动切整页精简模式重试并成功
+  let fbCalls = 0;
+  const fbRes = await call(
+    'ai/generate',
+    { idea: '修改标题', base: { id: 'v1', html } },
+    async () => {
+      fbCalls += 1;
+      if (fbCalls === 1) {
+        return { content: '本次变化：改标题\n<<<< SEARCH\n<title>不存在</title>\n====\n<title>新版</title>\n>>>> REPLACE' };
+      }
+      return { content: '本次变化：整页改好标题。\n```html\n' + html.replace('实验', '新版') + '\n```' };
+    },
+  );
+  assert.equal(fbRes.status, 200);
+  assert.equal(fbCalls, 2);
+  assert.equal((await fbRes.json()).title, '新版');
 });
 
 test('旧环境没有 AbortSignal.any 时主动取消和超时仍可区分', async () => {
