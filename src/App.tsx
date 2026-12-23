@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUp,
@@ -31,11 +31,16 @@ import {
   Vote,
   Wrench,
 } from 'lucide-react';
-import { BadgeModal, EvolutionStrip } from './components/BadgeModal';
 import { CardPreviewFrame } from './components/CardPreviewFrame';
-import { GalleryView } from './components/GalleryView';
-import { CardDataModal, PublishModal } from './components/PublishModal';
-import { TeacherDashboard } from './components/TeacherDashboard';
+import { EvolutionStrip } from './components/EvolutionStrip';
+
+const TeacherDashboard = lazy(() =>
+  import('./components/TeacherDashboard').then((m) => ({ default: m.TeacherDashboard })),
+);
+const GalleryView = lazy(() => import('./components/GalleryView').then((m) => ({ default: m.GalleryView })));
+const BadgeModal = lazy(() => import('./components/BadgeModal').then((m) => ({ default: m.BadgeModal })));
+const PublishModal = lazy(() => import('./components/PublishModal').then((m) => ({ default: m.PublishModal })));
+const CardDataModal = lazy(() => import('./components/PublishModal').then((m) => ({ default: m.CardDataModal })));
 import {
   apiBase,
   applyTeacherBadge,
@@ -248,7 +253,11 @@ export default function App() {
 
   // 教师从平台「查看作答/结果」入口（/lesson/<id>/results）进入时展示巡场看板
   if (session.role === 'teacher') {
-    return <TeacherDashboard session={session} />;
+    return (
+      <Suspense fallback={<div className="center-state">正在打开教师巡场看板…</div>}>
+        <TeacherDashboard session={session} />
+      </Suspense>
+    );
   }
 
   const key =
@@ -1329,39 +1338,41 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
       )}
 
       {gallery ? (
-        <GalleryView
-          cards={gallery}
-          playerName={name}
-          currentUserId={session.id}
-          initialCardId={pendingGalleryCardId}
-          awardsStatusHint={awardsStatus}
-          onClearInitialCard={() => setPendingGalleryCardId('')}
-          onToggleLike={(id) => interact(id, 'like')}
-          onRecordPlay={(id) => interact(id, 'play')}
-          onRemixCard={(card) => {
-            markBadgeFlag({ remixed: true });
-            openProject(newProject(card));
-          }}
-          onFeedbackAdded={(cardId, count) => {
-            setGallery((list) => list?.map((c) => (c.id === cardId ? { ...c, feedbackCount: count } : c)));
-            setMySocialStats((prev) => ({ ...prev, feedbackGivenCount: prev.feedbackGivenCount + 1 }));
-          }}
-          onCardScoreUpdated={(cardId, info) => {
-            setGallery((list) =>
-              list?.map((c) =>
-                c.id === cardId
-                  ? {
-                      ...c,
-                      topScore: info.topScore,
-                      topPlayer: info.topPlayer,
-                      topPlayerId: info.topPlayerId,
-                      scoreCount: info.scoreCount,
-                    }
-                  : c,
-              ),
-            );
-          }}
-        />
+        <Suspense fallback={<div className="center-state">正在打开全班展厅…</div>}>
+          <GalleryView
+            cards={gallery}
+            playerName={name}
+            currentUserId={session.id}
+            initialCardId={pendingGalleryCardId}
+            awardsStatusHint={awardsStatus}
+            onClearInitialCard={() => setPendingGalleryCardId('')}
+            onToggleLike={(id) => interact(id, 'like')}
+            onRecordPlay={(id) => interact(id, 'play')}
+            onRemixCard={(card) => {
+              markBadgeFlag({ remixed: true });
+              openProject(newProject(card));
+            }}
+            onFeedbackAdded={(cardId, count) => {
+              setGallery((list) => list?.map((c) => (c.id === cardId ? { ...c, feedbackCount: count } : c)));
+              setMySocialStats((prev) => ({ ...prev, feedbackGivenCount: prev.feedbackGivenCount + 1 }));
+            }}
+            onCardScoreUpdated={(cardId, info) => {
+              setGallery((list) =>
+                list?.map((c) =>
+                  c.id === cardId
+                    ? {
+                        ...c,
+                        topScore: info.topScore,
+                        topPlayer: info.topPlayer,
+                        topPlayerId: info.topPlayerId,
+                        scoreCount: info.scoreCount,
+                      }
+                    : c,
+                ),
+              );
+            }}
+          />
+        </Suspense>
       ) : !version ? (
         <main className="start">
           <div className="start-inner">
@@ -1617,31 +1628,41 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
           </section>
 
           {modal && (
-            <PublishModal
-              open
-              initialTitle={project.publishedMeta?.title || version.title}
-              initialIcon={project.publishedMeta?.icon || '✨'}
-              initialDesc={project.publishedMeta?.description || ''}
-              versionNumber={number(version.id)}
-              busy={publishing}
-              error={publishError}
-              audience={session.dataMode === 'class' ? '本班同学' : '展厅访问者'}
-              onClose={() => {
-                if (!publishing) setModal(false);
-              }}
-              onConfirm={publish}
-            />
+            <Suspense fallback={null}>
+              <PublishModal
+                open
+                initialTitle={project.publishedMeta?.title || version.title}
+                initialIcon={project.publishedMeta?.icon || '✨'}
+                initialDesc={project.publishedMeta?.description || ''}
+                versionNumber={number(version.id)}
+                busy={publishing}
+                error={publishError}
+                audience={session.dataMode === 'class' ? '本班同学' : '展厅访问者'}
+                onClose={() => {
+                  if (!publishing) setModal(false);
+                }}
+                onConfirm={publish}
+              />
+            </Suspense>
           )}
-          {stats && <CardDataModal open cardTitle={version.title} dbState={stats} onClose={() => setStats(undefined)} />}
+          {stats && (
+            <Suspense fallback={null}>
+              <CardDataModal open cardTitle={version.title} dbState={stats} onClose={() => setStats(undefined)} />
+            </Suspense>
+          )}
         </main>
       )}
-      <BadgeModal
-        open={badgesOpen}
-        unlockedIds={unlockedBadges}
-        badgeRequests={badgeRequests}
-        onApplyTeacherBadge={handleApplyTeacherBadge}
-        onClose={() => setBadgesOpen(false)}
-      />
+      {badgesOpen && (
+        <Suspense fallback={null}>
+          <BadgeModal
+            open
+            unlockedIds={unlockedBadges}
+            badgeRequests={badgeRequests}
+            onApplyTeacherBadge={handleApplyTeacherBadge}
+            onClose={() => setBadgesOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
