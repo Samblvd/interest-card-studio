@@ -1,7 +1,9 @@
 import { createAbortScope } from '../shared/abort-scope';
 import type {
+  BadgeRequestItem,
   CardDatabaseState,
   CardProject,
+  CritiqueItem,
   GalleryCard,
   GalleryFeedbackItem,
   LeaderboardEntry,
@@ -21,7 +23,8 @@ export async function request<T>(
   signal?: AbortSignal,
   methodOverride?: 'GET' | 'POST' | 'DELETE',
 ): Promise<T> {
-  const scope = createAbortScope(signal ? [signal] : [], route === 'ai/generate' ? 125000 : 18000);
+  const timeoutMs = route === 'ai/generate' ? 125000 : route === 'ai/critique' ? 42000 : 18000;
+  const scope = createAbortScope(signal ? [signal] : [], timeoutMs);
   const method = methodOverride ?? (body === undefined ? 'GET' : 'POST');
   try {
     const result = await fetch(apiBase() + route, {
@@ -74,6 +77,12 @@ export function fetchPulse(signal?: AbortSignal) {
 export function reportBadgeCount(count: number) {
   return request<{ ok: boolean }>('workspace/badges', { count }).catch(() => ({ ok: false }));
 }
+export function applyTeacherBadge(badgeId: string, reason: string) {
+  return request<{ request: BadgeRequestItem; badgeRequests: BadgeRequestItem[] }>('badges/apply', { badgeId, reason });
+}
+export function requestAiCritique(html: string, title: string, versionNumber: number) {
+  return request<{ items: CritiqueItem[] }>('ai/critique', { html, title, versionNumber });
+}
 export function fetchGalleryDetail(id: string) {
   return request<{ card: GalleryCard }>('gallery/' + encodeURIComponent(id));
 }
@@ -110,6 +119,14 @@ export function fetchTeacherStudentVersion(studentId: string, versionId: string,
 export function deleteTeacherGalleryCard(cardId: string) {
   return request<{ cards: GalleryCard[] }>('teacher/gallery/' + encodeURIComponent(cardId), undefined, undefined, 'DELETE');
 }
+export function deleteTeacherStudent(studentId: string) {
+  return request<{ ok: boolean; removedStudentId: string; removedGalleryIds: string[] }>(
+    'teacher/students/' + encodeURIComponent(studentId),
+    undefined,
+    undefined,
+    'DELETE',
+  );
+}
 export function deleteTeacherStudentProject(studentId: string, projectId: string) {
   return request<TeacherStudentDetail & { removedPublishedId?: string }>(
     'teacher/students/' + encodeURIComponent(studentId) + '/projects/' + encodeURIComponent(projectId),
@@ -125,4 +142,10 @@ export function deleteTeacherGalleryFeedback(cardId: string, fbId: string) {
     undefined,
     'DELETE',
   );
+}
+export function reviewTeacherBadgeRequest(requestId: string, action: 'approve' | 'reject') {
+  return request<{ ok: boolean; badgeRequests: BadgeRequestItem[] }>('teacher/badges/review', { requestId, action });
+}
+export function awardTeacherBadge(studentId: string, badgeId: string, note?: string) {
+  return request<{ ok: boolean }>('teacher/badges/award', { studentId, badgeId, note });
 }

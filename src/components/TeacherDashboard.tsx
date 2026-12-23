@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Award,
+  Check,
+  Crown,
   Eye,
   Monitor,
   RefreshCw,
@@ -14,15 +17,18 @@ import {
   X,
 } from 'lucide-react';
 import {
+  awardTeacherBadge,
   deleteTeacherGalleryCard,
   deleteTeacherGalleryFeedback,
+  deleteTeacherStudent,
   deleteTeacherStudentProject,
   fetchGalleryDetail,
   fetchTeacherOverview,
   fetchTeacherStudentDetail,
   fetchTeacherStudentVersion,
+  reviewTeacherBadgeRequest,
 } from '../lib/platform-adapter';
-import { BADGE_CATALOG } from '../lib/badges';
+import { BADGE_CATALOG, TEACHER_BADGE_CATALOG } from '../lib/badges';
 import type {
   CardProject,
   CardVersion,
@@ -48,10 +54,15 @@ export function TeacherDashboard({ session }: { session: Session }) {
   const [overview, setOverview] = useState<TeacherOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState<'students' | 'gallery'>('students');
+  const [toast, setToast] = useState('');
+  const [tab, setTab] = useState<'students' | 'gallery' | 'badges'>('students');
   const [filter, setFilter] = useState<'all' | 'attention' | 'published' | 'generating'>('all');
   const [query, setQuery] = useState('');
   const [lastUpdated, setLastUpdated] = useState(0);
+
+  // Direct badge award target student
+  const [awardStudentId, setAwardStudentId] = useState('');
+  const [badgeBusy, setBadgeBusy] = useState('');
 
   // Student inspector modal
   const [inspecting, setInspecting] = useState<TeacherStudentDetail | null>(null);
@@ -65,6 +76,8 @@ export function TeacherDashboard({ session }: { session: Session }) {
   // Gallery projector modal
   const [previewCard, setPreviewCard] = useState<GalleryCard | null>(null);
 
+  const badgeById = useMemo(() => new Map(BADGE_CATALOG.map((b) => [b.id, b])), []);
+
   async function refresh(silent = false) {
     if (!silent) setLoading(true);
     setError('');
@@ -72,6 +85,9 @@ export function TeacherDashboard({ session }: { session: Session }) {
       const data = await fetchTeacherOverview();
       setOverview(data);
       setLastUpdated(Date.now());
+      if (!awardStudentId && data.students.length > 0) {
+        setAwardStudentId(data.students[0].studentId);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '读取课堂进度失败');
     } finally {
@@ -84,6 +100,12 @@ export function TeacherDashboard({ session }: { session: Session }) {
     const timer = setInterval(() => void refresh(true), 15000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(''), 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   const filteredStudents = useMemo(() => {
     if (!overview) return [];
@@ -101,7 +123,16 @@ export function TeacherDashboard({ session }: { session: Session }) {
     });
   }, [overview, filter, query]);
 
-  async function openStudent(student: TeacherStudentSummary) {
+  const pendingRequests = useMemo(
+    () => (overview?.badgeRequests || []).filter((r) => r.status === 'pending'),
+    [overview?.badgeRequests],
+  );
+  const handledRequests = useMemo(
+    () => (overview?.badgeRequests || []).filter((r) => r.status !== 'pending').slice(0, 20),
+    [overview?.badgeRequests],
+  );
+
+  async function openStudent(student: { studentId: string }) {
     setInspectLoading(true);
     setError('');
     try {
@@ -136,6 +167,44 @@ export function TeacherDashboard({ session }: { session: Session }) {
       if (previewCard?.id === card.id) setPreviewCard(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : '删除失败');
+    }
+  }
+
+  async function removeStudentRecord(student: { studentId: string; studentName: string }) {
+    if (
+      !window.confirm(
+        `确定清除「${student.studentName}」在本课件中的全部测试/课堂记录吗？\n（将删除该学生在本课件的全部作品、迭代历史和已发布的展厅作品，不影响平台账号，且不可恢复）`,
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await deleteTeacherStudent(student.studentId);
+      if (inspecting?.studentId === student.studentId) setInspecting(null);
+      setOverview((prev) => {
+        if (!prev) return prev;
+        const students = prev.students.filter((s) => s.studentId !== student.studentId);
+        const removedSet = new Set(res.removedGalleryIds || []);
+        const gallery = prev.gallery.filter((c) => !removedSet.has(c.id));
+        const badgeRequests = (prev.badgeRequests || []).filter((r) => r.studentId !== student.studentId);
+        return {
+          ...prev,
+          students,
+          gallery,
+          badgeRequests,
+          summary: {
+            totalStudents: students.length,
+            activeCount: students.filter((s) => s.idleMinutes <= 15).length,
+            publishedCount: students.filter((s) => Number(s.publishedCount || 0) > 0).length,
+            galleryCount: gallery.length,
+            stuckCount: students.filter((s) => s.needsAttention).length,
+            totalVersions: students.reduce((sum, s) => sum + Number(s.totalVersions || 0), 0),
+            pendingBadgeRequests: badgeRequests.filter((r) => r.status === 'pending').length,
+          },
+        };
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '清除学生记录失败');
     }
   }
 
@@ -176,9 +245,42 @@ export function TeacherDashboard({ session }: { session: Session }) {
     }
   }
 
+  async function handleReviewRequest(requestId: string, action: 'approve' | 'reject') {
+    setBadgeBusy(requestId);
+    setError('');
+    try {
+      await reviewTeacherBadgeRequest(requestId, action);
+      setToast(action === 'approve' ? '👑 已批准并颁发荣誉徽章，学生端将在 30 秒内弹出庆祝！' : '已暂缓该申请');
+      await refresh(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '审批操作失败');
+    } finally {
+      setBadgeBusy('');
+    }
+  }
+
+  async function handleDirectAward(studentId: string, studentName: string, badgeId: string) {
+    const key = `${studentId}:${badgeId}`;
+    setBadgeBusy(key);
+    setError('');
+    try {
+      await awardTeacherBadge(studentId, badgeId, '老师巡场亲授');
+      const def = badgeById.get(badgeId);
+      setToast(`👑 已向 ${studentName} 颁发「${def?.icon || ''} ${def?.name || badgeId}」！`);
+      await refresh(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '颁发徽章失败');
+    } finally {
+      setBadgeBusy('');
+    }
+  }
+
   const activeProject: CardProject | undefined = inspecting?.projects.find((p) => p.id === activeProjectId) || inspecting?.projects[0];
   const activeVersion: CardVersion | undefined =
     activeProject?.versions.find((v) => v.id === activeVersionId) || activeProject?.versions.at(-1);
+  const inspectingSummary: TeacherStudentSummary | undefined = overview?.students.find((s) => s.studentId === inspecting?.studentId);
+  const selectedAwardStudent: TeacherStudentSummary | undefined =
+    overview?.students.find((s) => s.studentId === awardStudentId) || overview?.students[0];
 
   useEffect(() => {
     setVersionLoadError('');
@@ -243,6 +345,20 @@ export function TeacherDashboard({ session }: { session: Session }) {
             >
               展厅投屏（{overview?.gallery.length ?? 0}）
             </button>
+            <button
+              onClick={() => setTab('badges')}
+              className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-semibold ${
+                tab === 'badges' ? 'bg-white text-amber-800 shadow-xs' : 'text-slate-500'
+              }`}
+            >
+              <Crown className="h-3.5 w-3.5 text-amber-500" />
+              徽章审批
+              {pendingRequests.length > 0 && (
+                <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                  {pendingRequests.length}
+                </span>
+              )}
+            </button>
           </div>
 
           <button
@@ -257,7 +373,8 @@ export function TeacherDashboard({ session }: { session: Session }) {
       </header>
 
       <div className="mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col px-6 py-5">
-        {error && <div className="mb-4 rounded-xl bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-700">{error}</div>}
+        {error && <div className="mb-3 rounded-xl bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-700">{error}</div>}
+        {toast && <div className="mb-3 rounded-xl bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-900 ring-1 ring-amber-200">{toast}</div>}
 
         {/* KPI Cards */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -285,19 +402,28 @@ export function TeacherDashboard({ session }: { session: Session }) {
           </div>
           <div
             onClick={() => {
-              setTab('students');
-              setFilter((f) => (f === 'attention' ? 'all' : 'attention'));
+              if (pendingRequests.length > 0 && (overview?.summary.stuckCount ?? 0) === 0) {
+                setTab('badges');
+              } else {
+                setTab('students');
+                setFilter((f) => (f === 'attention' ? 'all' : 'attention'));
+              }
             }}
             className={`cursor-pointer rounded-2xl border p-4 transition ${
-              (overview?.summary.stuckCount ?? 0) > 0
+              (overview?.summary.stuckCount ?? 0) > 0 || pendingRequests.length > 0
                 ? 'border-amber-300 bg-amber-50/70 hover:bg-amber-50'
                 : 'border-slate-200 bg-white'
             }`}
           >
             <div className="flex items-center gap-1.5 text-xs text-amber-800">
-              <AlertTriangle className="h-3.5 w-3.5" /> 建议优先巡场关注
+              <AlertTriangle className="h-3.5 w-3.5" /> 巡场关注 / 待批徽章
             </div>
-            <div className="mt-1.5 text-2xl font-bold text-amber-700">{overview?.summary.stuckCount ?? 0} 人</div>
+            <div className="mt-1.5 text-2xl font-bold text-amber-700">
+              {overview?.summary.stuckCount ?? 0} 人
+              {pendingRequests.length > 0 && (
+                <span className="ml-2 text-sm font-semibold text-indigo-700">· {pendingRequests.length} 申请</span>
+              )}
+            </div>
           </div>
         </div>
 
@@ -356,7 +482,18 @@ export function TeacherDashboard({ session }: { session: Session }) {
                   <tbody className="divide-y divide-slate-100">
                     {filteredStudents.map((s) => (
                       <tr key={s.studentId} className={s.needsAttention ? 'bg-amber-50/40' : 'hover:bg-slate-50/70'}>
-                        <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-900">{s.studentName}</td>
+                        <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-900">
+                          <div>{s.studentName}</div>
+                          {Array.isArray(s.awardedBadges) && s.awardedBadges.length > 0 && (
+                            <div className="mt-0.5 flex flex-wrap gap-0.5">
+                              {s.awardedBadges.map((bid) => (
+                                <span key={bid} title={badgeById.get(bid)?.name || bid} className="text-xs">
+                                  {badgeById.get(bid)?.icon || '👑'}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </td>
                         <td className="whitespace-nowrap px-4 py-3">
                           {s.lastStatus === 'generating' ? (
                             <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 font-medium text-indigo-700">
@@ -400,13 +537,22 @@ export function TeacherDashboard({ session }: { session: Session }) {
                         </td>
                         <td className="whitespace-nowrap px-4 py-3 text-slate-400">{formatAgo(s.lastActiveAt)}</td>
                         <td className="whitespace-nowrap px-4 py-3 text-right">
-                          <button
-                            disabled={inspectLoading || s.totalVersions === 0}
-                            onClick={() => void openStudent(s)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                          >
-                            <Eye className="h-3.5 w-3.5" /> 过程 & 试玩
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              disabled={inspectLoading || s.totalVersions === 0}
+                              onClick={() => void openStudent(s)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                            >
+                              <Eye className="h-3.5 w-3.5" /> 过程 & 试玩
+                            </button>
+                            <button
+                              title={`清除 ${s.studentName} 在本课件的全部记录`}
+                              onClick={() => void removeStudentRecord(s)}
+                              className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -415,7 +561,7 @@ export function TeacherDashboard({ session }: { session: Session }) {
               )}
             </div>
           </div>
-        ) : (
+        ) : tab === 'gallery' ? (
           <div className="mt-5 grid flex-1 grid-cols-1 gap-4 overflow-y-auto pb-8 sm:grid-cols-2 lg:grid-cols-3">
             {(overview?.gallery || []).map((card) => (
               <div key={card.id} className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5">
@@ -447,6 +593,179 @@ export function TeacherDashboard({ session }: { session: Session }) {
                 </div>
               </div>
             ))}
+          </div>
+        ) : (
+          /* 🏅 徽章审批与现场颁发 */
+          <div className="mt-5 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pb-8">
+            {/* 1. 待审批学生申请 */}
+            <section className="rounded-2xl border border-amber-200 bg-white p-5">
+              <div className="mb-3 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Crown className="h-4 w-4 text-amber-500" />
+                  <h2 className="text-sm font-bold text-slate-900">
+                    待审批的荣誉徽章申请（{pendingRequests.length}）
+                  </h2>
+                </div>
+                <span className="text-xs text-slate-400">批准后，学生端 30 秒内自动弹出金色获奖提醒</span>
+              </div>
+
+              {pendingRequests.length === 0 ? (
+                <div className="rounded-xl bg-slate-50 py-8 text-center text-xs text-slate-400">
+                  目前没有待审批的学生申请。学生可在「徽章册 → 老师亲授荣誉」中提交申请，或者您也可以直接在下方主动颁发。
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {pendingRequests.map((req) => {
+                    const def = badgeById.get(req.badgeId);
+                    const busy = badgeBusy === req.id;
+                    return (
+                      <div
+                        key={req.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200/80 bg-amber-50/40 px-4 py-3"
+                      >
+                        <div className="flex items-start gap-3">
+                          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-xl">
+                            {def?.icon || '👑'}
+                          </span>
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <strong className="text-slate-900">{req.studentName || req.studentId}</strong>
+                              <span className="text-slate-400">申请</span>
+                              <span className="rounded-full bg-amber-200/80 px-2 py-0.5 font-bold text-amber-900">
+                                {def?.name || req.badgeId}
+                              </span>
+                              <span className="text-[11px] text-slate-400">{formatAgo(req.createdAt)}</span>
+                            </div>
+                            <p className="mt-1 text-xs text-slate-700">自荐理由：「{req.reason}」</p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {req.studentId && (
+                            <button
+                              type="button"
+                              onClick={() => void openStudent({ studentId: req.studentId! })}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              <Eye className="h-3.5 w-3.5" /> 看作品
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleReviewRequest(req.id, 'reject')}
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+                          >
+                            暂缓
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleReviewRequest(req.id, 'approve')}
+                            className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                          >
+                            <Check className="h-3.5 w-3.5" /> 批准颁发
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* 2. 老师主动现场颁发荣誉徽章 */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-5">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Award className="h-4 w-4 text-indigo-600" />
+                  <h2 className="text-sm font-bold text-slate-900">主动颁发老师亲授荣誉（无需学生申请）</h2>
+                </div>
+                {overview && overview.students.length > 0 && (
+                  <select
+                    value={selectedAwardStudent?.studentId || ''}
+                    onChange={(e) => setAwardStudentId(e.target.value)}
+                    className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800"
+                  >
+                    {overview.students.map((s) => (
+                      <option key={s.studentId} value={s.studentId}>
+                        {s.studentName}（{s.totalVersions} 版 · 🏅 {s.badgeCount || 0}/{BADGE_CATALOG.length}）
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              {!selectedAwardStudent ? (
+                <p className="text-xs text-slate-400">当前班级还没有学生上线记录。</p>
+              ) : (
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {TEACHER_BADGE_CATALOG.map((badge) => {
+                    const alreadyAwarded = (selectedAwardStudent.awardedBadges || []).includes(badge.id);
+                    const busy = badgeBusy === `${selectedAwardStudent.studentId}:${badge.id}`;
+                    return (
+                      <div
+                        key={badge.id}
+                        className={`flex items-center justify-between gap-2 rounded-xl border p-3 ${
+                          alreadyAwarded ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200 bg-slate-50/50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-lg">
+                            {badge.icon}
+                          </span>
+                          <div>
+                            <div className="text-xs font-bold text-slate-900">{badge.name}</div>
+                            <div className="line-clamp-1 text-[11px] text-slate-500">{badge.desc}</div>
+                          </div>
+                        </div>
+                        {alreadyAwarded ? (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-emerald-100 px-2 py-1 text-[11px] font-bold text-emerald-700">
+                            <Check className="h-3 w-3" /> 已颁发
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDirectAward(selectedAwardStudent.studentId, selectedAwardStudent.studentName, badge.id)}
+                            className="shrink-0 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-indigo-600 disabled:opacity-50"
+                          >
+                            {busy ? '颁发中…' : '颁发'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* 3. 最近已处理记录 */}
+            {handledRequests.length > 0 && (
+              <section className="rounded-2xl border border-slate-200 bg-white p-5">
+                <h3 className="mb-2.5 text-xs font-bold text-slate-500">最近审批记录</h3>
+                <div className="divide-y divide-slate-100 text-xs">
+                  {handledRequests.map((req) => {
+                    const def = badgeById.get(req.badgeId);
+                    return (
+                      <div key={req.id} className="flex items-center justify-between gap-2 py-2">
+                        <span className="text-slate-700">
+                          <strong>{req.studentName || req.studentId}</strong> · {def?.icon} {def?.name || req.badgeId}
+                          <span className="ml-2 text-slate-400">「{req.reason}」</span>
+                        </span>
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                            req.status === 'approved' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'
+                          }`}
+                        >
+                          {req.status === 'approved' ? '已批准' : '已暂缓'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
           </div>
         )}
       </div>
@@ -521,6 +840,34 @@ export function TeacherDashboard({ session }: { session: Session }) {
                   <X className="h-5 w-5" />
                 </button>
               </div>
+            </div>
+
+            {/* 现场快捷颁发荣誉徽章条 */}
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-amber-100 bg-amber-50/60 px-5 py-2 text-[11px]">
+              <span className="mr-1 inline-flex items-center gap-1 font-bold text-amber-900">
+                <Crown className="h-3.5 w-3.5 text-amber-600" /> 现场亲授荣誉：
+              </span>
+              {TEACHER_BADGE_CATALOG.map((b) => {
+                const given = (inspectingSummary?.awardedBadges || []).includes(b.id);
+                const busy = badgeBusy === `${inspecting.studentId}:${b.id}`;
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    disabled={given || busy}
+                    onClick={() => void handleDirectAward(inspecting.studentId, inspecting.studentName, b.id)}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
+                      given
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'border border-amber-200 bg-white text-amber-900 hover:bg-amber-100'
+                    }`}
+                  >
+                    <span>{b.icon}</span>
+                    <span>{b.name}</span>
+                    {given && <Check className="h-3 w-3" />}
+                  </button>
+                );
+              })}
             </div>
 
             <div className="flex min-h-0 flex-1 flex-col lg:flex-row">

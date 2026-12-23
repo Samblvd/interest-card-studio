@@ -35,6 +35,7 @@ import { CardDataModal, PublishModal } from './components/PublishModal';
 import { TeacherDashboard } from './components/TeacherDashboard';
 import {
   apiBase,
+  applyTeacherBadge,
   fetchCardDb,
   fetchPulse,
   fetchWorkspace,
@@ -42,6 +43,7 @@ import {
   reportBadgeCount,
   reportWorkspaceError,
   request,
+  requestAiCritique,
   saveWorkspace,
   toggleResolveFeedback,
 } from './lib/platform-adapter';
@@ -69,8 +71,10 @@ import {
   toggleStarVersion,
 } from './lib/projects';
 import type {
+  BadgeRequestItem,
   CardDatabaseState,
   CardProject,
+  CritiqueItem,
   GalleryCard,
   GalleryFeedbackItem,
   PulseCardStats,
@@ -115,10 +119,19 @@ function stageCapsules(versionCount: number): { label: string; template: string 
       { label: '🏆 全班排行榜', template: '在结算时接入全班排行榜，记录最高分并展示前 10 名' },
     ];
   }
+  if (versionCount <= 5) {
+    return [
+      { label: '🎨 美术氛围大升级', template: '保持现有玩法不变，把整体美术风格升级成【如像素霓虹/手绘插画/深空科幻/复古游戏机】，让细节和动画更精致' },
+      { label: '🔬 背后原理卡', template: '加一个可展开的「背后的原理」小卡片，用初二能看懂的话解释这里的科学规律或机制' },
+      { label: '🛡️ 极端边界测试', template: '检查一下当参数调到最大/最小、疯狂连点或切屏回来时有没有穿模、卡死或数值异常，并修好它' },
+      { label: '⚡ 精简整理代码', template: '先帮我精简整理一下代码结构，保持全部已有玩法不变，并优化【你想改的细节】' },
+    ];
+  }
   return [
-    { label: '🎨 美术氛围大升级', template: '保持现有玩法不变，把整体美术风格升级成【如像素霓虹/手绘插画/深空科幻/复古游戏机】，让细节和动画更精致' },
-    { label: '🔬 背后原理卡', template: '加一个可展开的「背后的原理」小卡片，用初二能看懂的话解释这里的科学规律或机制' },
-    { label: '🛡️ 极端边界测试', template: '检查一下当参数调到最大/最小、疯狂连点或切屏回来时有没有穿模、卡死或数值异常，并修好它' },
+    { label: '🎭 加新玩法模式', template: '在保留现有玩法的基础上，新增一个可切换的新模式（比如【无尽生存 / 60秒限时冲刺 / Boss 挑战阶段】），带来全新节奏' },
+    { label: '📖 加图鉴/彩蛋收集', template: '加一个「图鉴/隐藏彩蛋」收集面板，玩家触发特定条件或操作时点亮条目并给出视觉庆祝提示' },
+    { label: '⚖️ 规则魔改/狂暴事件', template: '加入随机事件或狂暴阶段机制（比如每隔几回合触发【双倍倍率/重力突变/场地变化】），让每一局都有意外惊喜' },
+    { label: '📊 加战绩复盘评价', template: '在单局结束时加一张酷炫的战绩复盘卡，统计关键表现、给出专属段位称号和下一局改进建议' },
     { label: '⚡ 精简整理代码', template: '先帮我精简整理一下代码结构，保持全部已有玩法不变，并优化【你想改的细节】' },
   ];
 }
@@ -268,10 +281,16 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   const [notice, setNotice] = useState('');
   const [stats, setStats] = useState<CardDatabaseState>();
 
-  // Badges & 30s peer pulse state
+  // Badges, AI critique & 30s peer pulse state
   const [badgeFlags, setBadgeFlags] = useState<BadgeActionFlags>(() => loadBadgeFlags(storageKey));
   const [badgesOpen, setBadgesOpen] = useState(false);
   const [badgeToast, setBadgeToast] = useState<BadgeDef | null>(null);
+  const [awardedBadges, setAwardedBadges] = useState<string[]>([]);
+  const [badgeRequests, setBadgeRequests] = useState<BadgeRequestItem[]>([]);
+  const [critiqueItems, setCritiqueItems] = useState<CritiqueItem[]>([]);
+  const [critiqueLoading, setCritiqueLoading] = useState(false);
+  const [critiqueError, setCritiqueError] = useState('');
+  const usedCritiquePendingRef = useRef(false);
   const [galleryCount, setGalleryCount] = useState(0);
   const [myCards, setMyCards] = useState<PulseCardStats[]>([]);
   const [mySocialStats, setMySocialStats] = useState({
@@ -287,6 +306,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     cardStats: Map<string, { likes: number; plays: number }>;
   }>({ initialized: false, feedbackIds: new Set(), cardStats: new Map() });
   const badgeInitRef = useRef(false);
+  const celebratedBadgesRef = useRef<Set<string>>(new Set(badgeFlags.unlocked));
   const reportedBadgeCountRef = useRef(-1);
 
   const generation = useRef<AbortController | null>(null);
@@ -328,8 +348,9 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
         feedbackAdoptedCount: mySocialStats.feedbackAdoptedCount,
         peersPlayedCount: mySocialStats.peersPlayedCount,
         peersLikedCount: mySocialStats.peersLikedCount,
+        awardedBadges,
       }),
-    [projects, badgeFlags, myCards, feedbackByCard, mySocialStats],
+    [projects, badgeFlags, myCards, feedbackByCard, mySocialStats, awardedBadges],
   );
 
   function markBadgeFlag(patchFlags: Partial<BadgeActionFlags>) {
@@ -340,22 +361,30 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     });
   }
 
-  // Persist unlocked badges, celebrate newly unlocked ones, and sync badge count to teacher dashboard
+  // Persist unlocked badges, celebrate newly unlocked ones (including teacher-awarded honors), and sync count to teacher dashboard
   useEffect(() => {
-    const prevSet = new Set(badgeFlags.unlocked);
-    const newlyUnlocked = BADGE_CATALOG.filter((b) => unlockedBadges.has(b.id) && !prevSet.has(b.id));
-    if (newlyUnlocked.length > 0) {
-      const nextFlags: BadgeActionFlags = { ...badgeFlags, unlocked: [...unlockedBadges] };
-      setBadgeFlags(nextFlags);
-      saveBadgeFlags(storageKey, nextFlags);
-      if (badgeInitRef.current) {
-        setBadgeToast(newlyUnlocked[0]);
+    const autoUnlocked = [...unlockedBadges].filter((id) => !BADGE_CATALOG.find((b) => b.id === id)?.teacherOnly);
+    const prevAutoSet = new Set(badgeFlags.unlocked);
+    const autoChanged = autoUnlocked.some((id) => !prevAutoSet.has(id));
+
+    if (!badgeInitRef.current && syncState !== 'loading') {
+      for (const id of unlockedBadges) celebratedBadgesRef.current.add(id);
+      badgeInitRef.current = true;
+    } else if (badgeInitRef.current) {
+      const newlyCelebrated = BADGE_CATALOG.filter((b) => unlockedBadges.has(b.id) && !celebratedBadgesRef.current.has(b.id));
+      if (newlyCelebrated.length > 0) {
+        for (const b of newlyCelebrated) celebratedBadgesRef.current.add(b.id);
+        setBadgeToast(newlyCelebrated[0]);
       }
     }
-    if (!badgeInitRef.current && syncState !== 'loading') {
-      badgeInitRef.current = true;
+
+    if (autoChanged) {
+      const nextFlags: BadgeActionFlags = { ...badgeFlags, unlocked: autoUnlocked };
+      setBadgeFlags(nextFlags);
+      saveBadgeFlags(storageKey, nextFlags);
     }
-    if (unlockedBadges.size > reportedBadgeCountRef.current && syncState !== 'loading') {
+
+    if (unlockedBadges.size !== reportedBadgeCountRef.current && syncState !== 'loading') {
       reportedBadgeCountRef.current = unlockedBadges.size;
       void reportBadgeCount(unlockedBadges.size);
     }
@@ -384,6 +413,8 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
         setGalleryCount(res.galleryCount);
         setMyCards(res.myCards);
         setMySocialStats(res.myStats);
+        if (Array.isArray(res.awardedBadges)) setAwardedBadges(res.awardedBadges);
+        if (Array.isArray(res.badgeRequests)) setBadgeRequests(res.badgeRequests);
         if (Object.keys(res.feedbackByCard).length > 0) {
           setFeedbackByCard((prev) => ({ ...prev, ...res.feedbackByCard }));
         }
@@ -600,6 +631,8 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
   }, [notice]);
   useEffect(() => {
     setRuntimeError('');
+    setCritiqueItems([]);
+    setCritiqueError('');
   }, [version?.id, nonce]);
 
   function patch(fields: Partial<CardProject>, syncCloud = false) {
@@ -715,14 +748,20 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
       const isRemixProj = curProj.versions.some((v) => v.prompt.startsWith('从展厅复制「'));
       const nextProjects = [appendVersion(curProj, next), ...projectsRef.current.slice(1)];
       updateProjects(nextProjects, true);
-      if (wasBranched || isRemixProj || options?.errorContext || badgeFlags.adoptedFeedback) {
+      const isBugFixAction = Boolean(options?.errorContext) || /修复|修好|bug|报错|穿模|穿墙|卡死|边界/i.test(idea);
+      const didUseCritique = usedCritiquePendingRef.current;
+      usedCritiquePendingRef.current = false;
+      if (wasBranched || isRemixProj || isBugFixAction || badgeFlags.adoptedFeedback || didUseCritique) {
         markBadgeFlag({
           ...(wasBranched ? { branched: true } : {}),
           ...(isRemixProj ? { remixedAndIterated: true } : {}),
-          ...(options?.errorContext ? { bugFixed: true } : {}),
+          ...(isBugFixAction ? { bugFixed: true, bugFixCount: (badgeFlags.bugFixCount || 0) + 1 } : {}),
           ...(badgeFlags.adoptedFeedback ? { updatedAfterAdopt: true } : {}),
+          ...(didUseCritique ? { usedCritique: true } : {}),
         });
       }
+      setCritiqueItems([]);
+      setCritiqueError('');
       setMobilePreview(true);
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -778,6 +817,7 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     setPublishing(true);
     setPublishError('');
     try {
+      const wasAlreadyPublished = Boolean(project.publishedGalleryId);
       const { card } = await request<{ card: GalleryCard }>('gallery', {
         ...fields,
         id: dbId,
@@ -792,8 +832,13 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
         true,
       );
       setModal(false);
-      setNotice('已发布到全班展厅，快去看看同学的作品吧！');
-      if (badgeFlags.adoptedFeedback) markBadgeFlag({ updatedAfterAdopt: true });
+      setNotice(wasAlreadyPublished ? '已把最新版本更新到全班展厅！' : '已发布到全班展厅，快去看看同学的作品吧！');
+      if (badgeFlags.adoptedFeedback || wasAlreadyPublished) {
+        markBadgeFlag({
+          ...(badgeFlags.adoptedFeedback ? { updatedAfterAdopt: true } : {}),
+          ...(wasAlreadyPublished ? { galleryUpdated: true } : {}),
+        });
+      }
     } catch (err) {
       setPublishError(reason(err));
     } finally {
@@ -849,6 +894,27 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     }
   }
 
+  async function handleRequestCritique() {
+    if (!version?.html || critiqueLoading || stage) return;
+    setCritiqueLoading(true);
+    setCritiqueError('');
+    try {
+      const res = await requestAiCritique(version.html, version.title, number(version.id));
+      setCritiqueItems(res.items || []);
+    } catch (err) {
+      setCritiqueError(reason(err));
+    } finally {
+      setCritiqueLoading(false);
+    }
+  }
+
+  async function handleApplyTeacherBadge(badgeId: string, applyReason: string) {
+    const res = await applyTeacherBadge(badgeId, applyReason);
+    setBadgeRequests(res.badgeRequests || []);
+    const def = BADGE_CATALOG.find((b) => b.id === badgeId);
+    setNotice(`已向老师申请「${def?.name || '荣誉徽章'}」，等待老师审批点亮！`);
+  }
+
   const total = versionCount(project);
   const pills = useMemo(() => stageCapsules(total), [total]);
   const aiNextSteps = version?.nextSteps || [];
@@ -857,6 +923,15 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
     <div className="composer">
       {version && !stage && (
         <div className="mb-2 flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            disabled={critiqueLoading || !version.html}
+            onClick={() => void handleRequestCritique()}
+            className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
+            title="让 AI 扮演毒舌测试员，专门帮你想出突破瓶颈的 3 个进化点子"
+          >
+            🕵️ {critiqueLoading ? 'AI 正在挑刺诊断…' : '请 AI 挑刺'}
+          </button>
           {aiNextSteps.map((step) => (
             <button
               key={'ai-' + step}
@@ -878,6 +953,45 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
               {pill.label}
             </button>
           ))}
+        </div>
+      )}
+
+      {critiqueError && !stage && (
+        <div className="mb-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-700">
+          挑刺失败：{critiqueError}
+        </div>
+      )}
+
+      {critiqueItems.length > 0 && !stage && (
+        <div className="mb-2 rounded-2xl border border-amber-200 bg-amber-50/60 p-2.5">
+          <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-amber-900">
+            <span>🕵️ AI 毒舌测试员诊断（点任意一条带入修改）：</span>
+            <button
+              type="button"
+              onClick={() => setCritiqueItems([])}
+              className="font-normal text-amber-700 hover:underline"
+            >
+              收起
+            </button>
+          </div>
+          <div className="space-y-1.5">
+            {critiqueItems.map((item, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => {
+                  usedCritiquePendingRef.current = true;
+                  fillPrompt(`[${item.tag}升级] ${item.text}`);
+                }}
+                className="flex w-full items-start gap-2 rounded-xl border border-amber-200/80 bg-white px-2.5 py-1.5 text-left text-[11px] text-slate-700 transition hover:border-amber-400 hover:bg-amber-50/40"
+              >
+                <span className="shrink-0 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                  {item.tag}
+                </span>
+                <span className="leading-relaxed">{item.text}</span>
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -1075,7 +1189,9 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
             >
               <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-100 text-xl">{badgeToast.icon}</span>
               <div>
-                <div className="text-xs font-bold text-amber-800">🏅 解锁新徽章 · {badgeToast.name}</div>
+                <div className="text-xs font-bold text-amber-800">
+                  {badgeToast.teacherOnly ? `👑 老师亲授荣誉徽章 · ${badgeToast.name}` : `🏅 解锁新徽章 · ${badgeToast.name}`}
+                </div>
                 <div className="text-[11px] text-slate-600">{badgeToast.desc}</div>
               </div>
             </button>
@@ -1401,7 +1517,13 @@ function Workspace({ storageKey, session }: { storageKey: string; session: Sessi
           {stats && <CardDataModal open cardTitle={version.title} dbState={stats} onClose={() => setStats(undefined)} />}
         </main>
       )}
-      <BadgeModal open={badgesOpen} unlockedIds={unlockedBadges} onClose={() => setBadgesOpen(false)} />
+      <BadgeModal
+        open={badgesOpen}
+        unlockedIds={unlockedBadges}
+        badgeRequests={badgeRequests}
+        onApplyTeacherBadge={handleApplyTeacherBadge}
+        onClose={() => setBadgesOpen(false)}
+      />
     </div>
   );
 }

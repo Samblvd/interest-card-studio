@@ -94,10 +94,27 @@ export interface PulseCardStats {
   versionNumber?: number;
 }
 
+export interface BadgeRequestItem {
+  id: string;
+  studentId?: string;
+  studentName?: string;
+  badgeId: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+}
+
+export interface CritiqueItem {
+  tag: string;
+  text: string;
+}
+
 export interface PulseResponse {
   galleryCount: number;
   myCards: PulseCardStats[];
   feedbackByCard: Record<string, GalleryFeedbackItem[]>;
+  awardedBadges?: string[];
+  badgeRequests?: BadgeRequestItem[];
   myStats: {
     feedbackGivenCount: number;
     feedbackAdoptedCount: number;
@@ -133,12 +150,14 @@ export interface TeacherStudentSummary {
   feedbackGivenCount?: number;
   feedbackAdoptedCount?: number;
   badgeCount?: number;
+  awardedBadges?: string[];
 }
 
 export interface TeacherOverview {
   className: string;
   students: TeacherStudentSummary[];
   gallery: GalleryCard[];
+  badgeRequests?: BadgeRequestItem[];
   summary: {
     totalStudents: number;
     activeCount: number;
@@ -146,6 +165,7 @@ export interface TeacherOverview {
     galleryCount: number;
     stuckCount: number;
     totalVersions: number;
+    pendingBadgeRequests?: number;
   };
 }
 

@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const http = require('node:http');
 const { Readable } = require('node:stream');
-const { prompts, inspectCard, stitchContinuation, validCard } = require('./generation.cjs');
+const { critiquePrompts, prompts, inspectCard, parseCritique, stitchContinuation, validCard } = require('./generation.cjs');
 
 const writeQueues = new Map();
 const activeGenerations = new Set();
@@ -179,7 +179,15 @@ function sleepWithSignal(ms, signal) {
   });
 }
 
-async function callPlatformOrEnvModel({ request, runtimeServices, systemPrompt, userPrompt, messages: explicitMessages }) {
+async function callPlatformOrEnvModel({
+  request,
+  runtimeServices,
+  systemPrompt,
+  userPrompt,
+  messages: explicitMessages,
+  maxTokens = 8192,
+  timeoutMs = 110_000,
+}) {
   const messages = explicitMessages || [
     { role: 'system', content: systemPrompt },
     { role: 'user', content: userPrompt },
@@ -189,8 +197,8 @@ async function callPlatformOrEnvModel({ request, runtimeServices, systemPrompt, 
     const result = await runtimeServices.chatCompletion({
       messages,
       thinking: 'disabled',
-      maxTokens: 8192,
-      timeoutMs: 110_000,
+      maxTokens,
+      timeoutMs,
       signal: request.signal,
     });
     const content = typeof result?.content === 'string' ? result.content.trim() : '';
@@ -209,8 +217,8 @@ async function callPlatformOrEnvModel({ request, runtimeServices, systemPrompt, 
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
     },
-    body: JSON.stringify({ model, max_tokens: 8192, messages }),
-    signal: AbortSignal.any([request.signal, AbortSignal.timeout(110000)]),
+    body: JSON.stringify({ model, max_tokens: maxTokens, messages }),
+    signal: AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]),
   });
   if (!res.ok) {
     await res.body?.cancel();
@@ -616,6 +624,27 @@ function galleryFeedbackPath(storageRoot, cardId) {
   return path.join(storageRoot, 'gallery-feedback', `${safeId(cardId)}.json`);
 }
 
+function teacherBadgesPath(storageRoot) {
+  return path.join(storageRoot, 'teacher-badges.json');
+}
+
+const TEACHER_BADGE_IDS = new Set([
+  'teacher_wild_idea',
+  'teacher_best_playable',
+  'teacher_science_spirit',
+  'teacher_helper',
+  'teacher_stage_star',
+  'teacher_breakthrough',
+]);
+
+async function readTeacherBadges(storageRoot) {
+  const data = await readJsonFile(teacherBadgesPath(storageRoot), null);
+  return {
+    awarded: data && typeof data.awarded === 'object' && data.awarded ? data.awarded : {},
+    requests: Array.isArray(data?.requests) ? data.requests : [],
+  };
+}
+
 function normalizeGalleryMeta(item) {
   const likedBy = Array.isArray(item.likedBy) ? item.likedBy.filter((x) => typeof x === 'string') : [];
   const likes = likedBy.length > 0 ? likedBy.length : Math.max(0, Number(item.likes || 0));
@@ -859,9 +888,10 @@ async function handleApplicationApi(input) {
           myStats: { feedbackGivenCount: 0, feedbackAdoptedCount: 0 },
         });
       }
-      const [index, summaryMap] = await Promise.all([
+      const [index, summaryMap, tb] = await Promise.all([
         readGalleryIndex(storageRoot),
         readClassroomSummaryMap(storageRoot),
+        readTeacherBadges(storageRoot),
       ]);
       const studentKey = safeId(viewerKey);
       const meSummary = summaryMap[studentKey] || {};
@@ -885,10 +915,19 @@ async function handleApplicationApi(input) {
         }),
       );
 
+      const awardedBadges = Array.isArray(tb.awarded[studentKey])
+        ? tb.awarded[studentKey].map((a) => a.badgeId).filter(Boolean)
+        : [];
+      const badgeRequests = tb.requests
+        .filter((r) => r.studentId === studentKey)
+        .map((r) => ({ id: r.id, badgeId: r.badgeId, reason: r.reason, status: r.status, createdAt: r.createdAt }));
+
       return json({
         galleryCount: index.length,
         myCards,
         feedbackByCard,
+        awardedBadges,
+        badgeRequests,
         myStats: {
           feedbackGivenCount: Number(meSummary.feedbackGivenCount || 0),
           feedbackAdoptedCount: Number(meSummary.feedbackAdoptedCount || 0),
@@ -896,6 +935,48 @@ async function handleApplicationApi(input) {
           peersLikedCount: Array.isArray(meSummary.peersLikedIds) ? meSummary.peersLikedIds.length : 0,
         },
       });
+    }
+
+    // 学生申请「老师亲授荣誉徽章」
+    if (subPath === '/api/badges/apply' && method === 'POST') {
+      if (!storageRoot) return json({ error: '服务未就绪' }, 400);
+      const body = await readJsonBody(request, 16 * 1024);
+      const badgeId = String(body.badgeId || '').trim();
+      const applyReason = String(body.reason || '').trim().slice(0, 120);
+      if (!TEACHER_BADGE_IDS.has(badgeId)) return json({ error: '只能申请老师亲授荣誉徽章。' }, 400);
+      if (applyReason.length < 2) return json({ error: '请简单写一句申请理由（至少 2 个字）。' }, 400);
+
+      const studentKey = safeId(viewerKey);
+      const tbFile = teacherBadgesPath(storageRoot);
+      const result = await withFileLock(tbFile, async () => {
+        const tb = await readTeacherBadges(storageRoot);
+        const alreadyAwarded = (tb.awarded[studentKey] || []).some((a) => a.badgeId === badgeId);
+        if (alreadyAwarded) return { error: '你已经获得这枚荣誉徽章啦！', status: 400 };
+        const hasPending = tb.requests.some(
+          (r) => r.studentId === studentKey && r.badgeId === badgeId && r.status === 'pending',
+        );
+        if (hasPending) return { error: '已经提交过申请，请等老师现场确认哦。', status: 400 };
+
+        const reqItem = {
+          id: `breq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          studentId: studentKey,
+          studentName: actor.authenticated ? actor.name : '同学',
+          badgeId,
+          reason: applyReason,
+          status: 'pending',
+          createdAt: Date.now(),
+        };
+        tb.requests = [reqItem, ...tb.requests].slice(0, 300);
+        await writeJsonFileAtomic(tbFile, tb);
+        return {
+          request: reqItem,
+          badgeRequests: tb.requests
+            .filter((r) => r.studentId === studentKey)
+            .map((r) => ({ id: r.id, badgeId: r.badgeId, reason: r.reason, status: r.status, createdAt: r.createdAt })),
+        };
+      });
+      if (result.error) return json({ error: result.error }, result.status || 400);
+      return json(result);
     }
 
     // 同步学生已解锁徽章数量至教师看板（轻量内存聚合，零锁竞争）
@@ -908,6 +989,31 @@ async function handleApplicationApi(input) {
         badgeCount: Math.max(Number(prev.badgeCount || 0), count),
       }));
       return json({ ok: true });
+    }
+
+    // 3.0 轻量「请 AI 挑刺」（仅 500 tokens，约 2 秒给出 3 条具体槽点与质变升级点子，绝不改代码）
+    if (subPath === '/api/ai/critique' && method === 'POST') {
+      const body = await readJsonBody(request, 512 * 1024);
+      const cPrompts = critiquePrompts(body);
+      if (!cPrompts) return json({ error: '当前作品还没准备好，先生成第一版吧。' }, 400);
+      try {
+        const content = await callPlatformOrEnvModel({
+          request,
+          runtimeServices,
+          messages: [
+            { role: 'system', content: cPrompts.systemPrompt },
+            { role: 'user', content: cPrompts.userPrompt },
+          ],
+          maxTokens: 600,
+          timeoutMs: 35_000,
+        });
+        const items = parseCritique(content);
+        if (!items.length) return json({ error: '挑刺玩家刚才走神了，再点一次试试。' }, 502);
+        return json({ items });
+      } catch (error) {
+        const mapped = mapModelError(error);
+        return json({ error: mapped.error }, mapped.status);
+      }
     }
 
     // 3. AI 生成与连续迭代（SSE 流式 + 瞬时拥堵自动退避重试 + 每人单飞保护）
@@ -1495,9 +1601,10 @@ async function handleApplicationApi(input) {
       }
 
       if (subPath === '/api/teacher/overview' && method === 'GET') {
-        const [summaryMap, galleryIndex] = await Promise.all([
+        const [summaryMap, galleryIndex, tb] = await Promise.all([
           readClassroomSummaryMap(storageRoot),
           readGalleryIndex(storageRoot),
+          readTeacherBadges(storageRoot),
         ]);
         const now = Date.now();
         const students = Object.values(summaryMap && typeof summaryMap === 'object' ? summaryMap : []).map((s) => {
@@ -1506,7 +1613,10 @@ async function handleApplicationApi(input) {
             Number(s.consecutiveErrors || 0) >= 2 ||
             (Number(s.totalVersions || 0) === 0 && idleMinutes >= 5) ||
             s.lastStatus === 'error';
-          return { ...s, idleMinutes, needsAttention };
+          const awardedBadges = Array.isArray(tb.awarded[s.studentId])
+            ? tb.awarded[s.studentId].map((a) => a.badgeId)
+            : [];
+          return { ...s, idleMinutes, needsAttention, awardedBadges };
         });
 
         students.sort((a, b) => {
@@ -1518,11 +1628,13 @@ async function handleApplicationApi(input) {
         const publishedStudents = students.filter((s) => Number(s.publishedCount || 0) > 0).length;
         const stuckCount = students.filter((s) => s.needsAttention).length;
         const totalVersions = students.reduce((sum, s) => sum + Number(s.totalVersions || 0), 0);
+        const pendingBadgeRequests = tb.requests.filter((r) => r.status === 'pending').length;
 
         return json({
           className: actor.className,
           students,
           gallery: galleryIndex.map((c) => toPublicGalleryCard(c, viewerKey)),
+          badgeRequests: tb.requests,
           summary: {
             totalStudents: students.length,
             activeCount,
@@ -1530,8 +1642,66 @@ async function handleApplicationApi(input) {
             galleryCount: galleryIndex.length,
             stuckCount,
             totalVersions,
+            pendingBadgeRequests,
           },
         });
+      }
+
+      // 教师审批学生徽章申请（批准/暂缓）
+      if (subPath === '/api/teacher/badges/review' && method === 'POST') {
+        const body = await readJsonBody(request, 16 * 1024);
+        const requestId = String(body.requestId || '').trim();
+        const action = body.action === 'approve' ? 'approve' : body.action === 'reject' ? 'reject' : '';
+        if (!requestId || !action) return json({ error: '无效的审批参数' }, 400);
+
+        const tbFile = teacherBadgesPath(storageRoot);
+        const updated = await withFileLock(tbFile, async () => {
+          const tb = await readTeacherBadges(storageRoot);
+          const target = tb.requests.find((r) => r.id === requestId);
+          if (!target) return null;
+          target.status = action === 'approve' ? 'approved' : 'rejected';
+          target.reviewedAt = Date.now();
+          if (action === 'approve') {
+            const list = Array.isArray(tb.awarded[target.studentId]) ? tb.awarded[target.studentId] : [];
+            if (!list.some((a) => a.badgeId === target.badgeId)) {
+              list.push({ badgeId: target.badgeId, awardedAt: Date.now(), note: target.reason });
+            }
+            tb.awarded[target.studentId] = list;
+          }
+          await writeJsonFileAtomic(tbFile, tb);
+          return { tb, target };
+        });
+        if (!updated) return json({ error: '未找到该申请' }, 404);
+        return json({ ok: true, badgeRequests: updated.tb.requests, awarded: updated.tb.awarded[updated.target.studentId] || [] });
+      }
+
+      // 教师主动直接颁发荣誉徽章给任意学生（无需等学生申请）
+      if (subPath === '/api/teacher/badges/award' && method === 'POST') {
+        const body = await readJsonBody(request, 16 * 1024);
+        const targetStudentId = safeId(body.studentId);
+        const badgeId = String(body.badgeId || '').trim();
+        const note = String(body.note || '').trim().slice(0, 100);
+        if (!targetStudentId || !TEACHER_BADGE_IDS.has(badgeId)) return json({ error: '参数不正确' }, 400);
+
+        const tbFile = teacherBadgesPath(storageRoot);
+        const awardedList = await withFileLock(tbFile, async () => {
+          const tb = await readTeacherBadges(storageRoot);
+          const list = Array.isArray(tb.awarded[targetStudentId]) ? tb.awarded[targetStudentId] : [];
+          if (!list.some((a) => a.badgeId === badgeId)) {
+            list.push({ badgeId, awardedAt: Date.now(), note: note || '老师现场颁发' });
+          }
+          tb.awarded[targetStudentId] = list;
+          // 同步把同徽章的待审申请标为 approved
+          for (const r of tb.requests) {
+            if (r.studentId === targetStudentId && r.badgeId === badgeId && r.status === 'pending') {
+              r.status = 'approved';
+              r.reviewedAt = Date.now();
+            }
+          }
+          await writeJsonFileAtomic(tbFile, tb);
+          return list;
+        });
+        return json({ ok: true, awarded: awardedList });
       }
 
       const teacherVersionMatch = subPath.match(/^\/api\/teacher\/students\/([^/]+)\/versions\/([^/]+)$/);
@@ -1550,6 +1720,60 @@ async function handleApplicationApi(input) {
         if (!record) return json({ error: '该学生尚未保存作品记录' }, 404);
         const { projects } = await hydrateActiveVersionHtmls(storageRoot, targetStudentId, record.projects || [], legacyHtmlMap);
         return json({ ...record, projects });
+      }
+
+      if (studentDetailMatch && method === 'DELETE') {
+        const targetStudentId = safeId(studentDetailMatch[1]);
+        const metaFile = studentMetaPath(storageRoot, targetStudentId);
+        const removedGalleryIds = new Set();
+
+        await withFileLock(metaFile, async () => {
+          const { record } = await readStudentRecord(storageRoot, targetStudentId);
+          for (const p of record?.projects || []) {
+            if (p.publishedGalleryId) removedGalleryIds.add(safeId(p.publishedGalleryId));
+          }
+          await fs.rm(studentDir(storageRoot, targetStudentId), { recursive: true, force: true }).catch(() => {});
+          await fs.rm(studentLegacyPath(storageRoot, targetStudentId), { force: true }).catch(() => {});
+        });
+
+        const st = await ensureSummaryLoaded(storageRoot);
+        const prevSummary = st.map[targetStudentId];
+        if (Array.isArray(prevSummary?.publishedCardIds)) {
+          for (const cid of prevSummary.publishedCardIds) removedGalleryIds.add(safeId(cid));
+        }
+        delete st.map[targetStudentId];
+        st.dirty = true;
+        await flushClassroomSummary(storageRoot);
+
+        // 同步清理该学生的荣誉徽章及申请记录
+        const tbFile = teacherBadgesPath(storageRoot);
+        await withFileLock(tbFile, async () => {
+          const tb = await readTeacherBadges(storageRoot);
+          delete tb.awarded[targetStudentId];
+          tb.requests = tb.requests.filter((r) => r.studentId !== targetStudentId);
+          await writeJsonFileAtomic(tbFile, tb);
+        }).catch(() => {});
+
+        // 同步清理该学生发布到展厅的全部作品与留言
+        const indexFile = galleryIndexPath(storageRoot);
+        await withFileLock(indexFile, async () => {
+          const list = await readGalleryIndex(storageRoot);
+          const next = list.filter((c) => {
+            const match = (c.authorId && safeId(c.authorId) === targetStudentId) || removedGalleryIds.has(c.id);
+            if (match) removedGalleryIds.add(c.id);
+            return !match;
+          });
+          await writeJsonFileAtomic(indexFile, next);
+        });
+
+        await Promise.all(
+          [...removedGalleryIds].flatMap((cid) => [
+            fs.rm(galleryHtmlPath(storageRoot, cid), { force: true }).catch(() => {}),
+            fs.rm(galleryFeedbackPath(storageRoot, cid), { force: true }).catch(() => {}),
+          ]),
+        );
+
+        return json({ ok: true, removedStudentId: targetStudentId, removedGalleryIds: [...removedGalleryIds] });
       }
 
       const deleteStudentProjectMatch = subPath.match(/^\/api\/teacher\/students\/([^/]+)\/projects\/([^/]+)$/);

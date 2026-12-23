@@ -305,7 +305,7 @@ test('当前版在窗口外时额外保留，分叉沿用原编号，过期星�
   assert.equal((await call('workspace/version/v6', undefined, undefined, ctx)).status, 200);
 });
 
-test('实时脉搏 /api/pulse、18 枚徽章判定与教师端删除作品/留言管控', async (t) => {
+test('实时脉搏 /api/pulse、30 枚徽章（含 6 枚老师亲授审批）、AI 挑刺与教师管控', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'studio-badges-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   t.mock.property(process, 'env', { RDFZ_APPLICATION_TOKEN: 'testing' });
@@ -317,18 +317,37 @@ test('实时脉搏 /api/pulse、18 枚徽章判定与教师端删除作品/留�
   // 小明保存并发布作品，小红试玩、点赞并留 2 条建议
   let proj = newProject();
   let persistedUnlocked = [];
-  for (let i = 1; i <= 12; i += 1) {
+  for (let i = 1; i <= 15; i += 1) {
     proj = appendVersion(proj, {
       id: 'v' + i,
       title: '橘猫冲浪',
       summary: '改进',
-      prompt: i === 2 ? '修复穿墙问题' : i === 4 ? '加一个参数实验室滑块' : '迭代' + i,
+      prompt:
+        i === 2
+          ? '修复穿墙问题'
+          : i === 4
+            ? '加一个参数实验室滑块'
+            : i === 7
+              ? '新增无尽模式和 Boss 阶段'
+              : '迭代' + i,
       html: i === 4 ? html.replace('<button>', '<input type="range" min="1" max="10"><button>') : html,
-      starred: i === 12,
+      starred: i === 15,
     });
     const stepSet = evaluateBadges({
       projects: [proj],
-      flags: { unlocked: persistedUnlocked, downloaded: false, branched: false, remixed: false, remixedAndIterated: false, bugFixed: false, adoptedFeedback: false, updatedAfterAdopt: false },
+      flags: {
+        unlocked: persistedUnlocked,
+        downloaded: false,
+        branched: false,
+        remixed: false,
+        remixedAndIterated: false,
+        bugFixed: false,
+        bugFixCount: 0,
+        adoptedFeedback: false,
+        updatedAfterAdopt: false,
+        galleryUpdated: false,
+        usedCritique: false,
+      },
       myCards: [],
       feedbackByCard: {},
       feedbackGivenCount: 0,
@@ -338,22 +357,55 @@ test('实时脉搏 /api/pulse、18 枚徽章判定与教师端删除作品/留�
   }
   const projWithPub = { ...proj, publishedGalleryId: 'card_a' };
   assert.equal((await call('workspace', { projects: [projWithPub], baseUpdatedAt: 0 }, undefined, alice)).status, 200);
-  assert.equal((await call('gallery', { id: 'card_a', title: '橘猫冲浪', html, versionNumber: 12 }, undefined, alice)).status, 200);
+  assert.equal((await call('gallery', { id: 'card_a', title: '橘猫冲浪', html, versionNumber: 15 }, undefined, alice)).status, 200);
   assert.equal((await call('gallery/card_a/play', {}, undefined, bob)).status, 200);
   assert.equal((await call('gallery/card_a/like', {}, undefined, bob)).status, 200);
   const fb1 = await (await call('gallery/card_a/feedback', { content: '加一个加速道具！' }, undefined, bob)).json();
   assert.equal((await call('gallery/card_a/feedback', { content: '背景可以加点辣椒粒子' }, undefined, bob)).status, 200);
 
-  // 小明轮询 /api/pulse 收到新建议，小红看到互动计数
+  // 请 AI 挑刺接口解析 [找茬] / [质变] / [脑洞]
+  const critiqueRes = await call(
+    'ai/critique',
+    { html, title: '橘猫冲浪', versionNumber: 15 },
+    async () => ({
+      content: '[找茬] 开局缺少按键操作说明\n[质变] 增加 60 秒狂暴火锅沸腾 Boss 阶段\n[脑洞] 连续吃 5 块肥牛触发全屏彩虹冲浪',
+    }),
+    alice,
+  );
+  assert.equal(critiqueRes.status, 200);
+  const critiqueBody = await critiqueRes.json();
+  assert.equal(critiqueBody.items.length, 3);
+  assert.deepEqual(
+    critiqueBody.items.map((x) => x.tag),
+    ['找茬', '质变', '脑洞'],
+  );
+
+  // 学生向老师申请荣誉徽章 + 教师审批 + 教师主动颁发（学生调用审批/颁发被 403 拦截）
+  const applyRes = await call('badges/apply', { badgeId: 'teacher_wild_idea', reason: '我做了火锅冲浪橘猫还加了随机狂暴事件' }, undefined, alice);
+  assert.equal(applyRes.status, 200);
+  const reqId = (await applyRes.json()).request.id;
+  assert.equal((await call('teacher/badges/review', { requestId: reqId, action: 'approve' }, undefined, alice)).status, 403);
+  assert.equal((await call('teacher/badges/award', { studentId: 'stu_a', badgeId: 'teacher_stage_star' }, undefined, alice)).status, 403);
+
+  const ovPending = await (await call('teacher/overview', undefined, undefined, teacher)).json();
+  assert.equal(ovPending.summary.pendingBadgeRequests, 1);
+
+  assert.equal((await call('teacher/badges/review', { requestId: reqId, action: 'approve' }, undefined, teacher)).status, 200);
+  for (const bid of ['teacher_best_playable', 'teacher_science_spirit', 'teacher_helper', 'teacher_stage_star', 'teacher_breakthrough']) {
+    assert.equal((await call('teacher/badges/award', { studentId: 'stu_a', badgeId: bid }, undefined, teacher)).status, 200);
+  }
+
+  // 小明轮询 /api/pulse 收到新建议与 6 枚老师亲授徽章，小红看到互动计数
   const pulseAlice = await (await call('pulse', undefined, undefined, alice)).json();
   assert.equal(pulseAlice.galleryCount, 1);
   assert.equal(pulseAlice.feedbackByCard.card_a.length, 2);
+  assert.equal(pulseAlice.awardedBadges.length, 6);
   const pulseBob = await (await call('pulse', undefined, undefined, bob)).json();
   assert.equal(pulseBob.myStats.feedbackGivenCount, 2);
   assert.equal(pulseBob.myStats.peersPlayedCount, 1);
   assert.equal(pulseBob.myStats.peersLikedCount, 1);
 
-  // 全部 18 枚徽章判定通过
+  // 全部 30 枚徽章判定通过（24 自动 + 6 老师亲授）
   const unlocked = evaluateBadges({
     projects: [projWithPub, appendVersion(newProject(), { id: 'p2v1', title: '二号', summary: 's', prompt: 'p', html })],
     flags: {
@@ -363,24 +415,29 @@ test('实时脉搏 /api/pulse、18 枚徽章判定与教师端删除作品/留�
       remixed: true,
       remixedAndIterated: true,
       bugFixed: true,
+      bugFixCount: 3,
       adoptedFeedback: true,
       updatedAfterAdopt: true,
+      galleryUpdated: true,
+      usedCritique: true,
     },
-    myCards: [{ id: 'card_a', title: '橘猫冲浪', likes: 6, plays: 15, feedbackCount: 2 }],
+    myCards: [{ id: 'card_a', title: '橘猫冲浪', likes: 3, plays: 5, feedbackCount: 2 }],
     feedbackByCard: pulseAlice.feedbackByCard,
     feedbackGivenCount: 5,
     feedbackAdoptedCount: 1,
-    peersPlayedCount: 3,
-    peersLikedCount: 3,
+    peersPlayedCount: 8,
+    peersLikedCount: 8,
+    awardedBadges: pulseAlice.awardedBadges,
   });
-  assert.equal(unlocked.size, BADGE_CATALOG.length);
-  assert.equal(BADGE_CATALOG.length, 18);
+  assert.equal(BADGE_CATALOG.length, 30);
+  assert.equal(unlocked.size, 30);
 
   // 上报徽章数到教师看板
   assert.equal((await call('workspace/badges', { count: unlocked.size }, undefined, alice)).status, 200);
   const ov = await (await call('teacher/overview', undefined, undefined, teacher)).json();
   const aliceRow = ov.students.find((s) => s.studentId === 'stu_a');
-  assert.equal(aliceRow.badgeCount, 18);
+  assert.equal(aliceRow.badgeCount, 30);
+  assert.equal(aliceRow.awardedBadges.length, 6);
 
   // 学生不能调用教师删除接口
   assert.equal((await call(`teacher/students/stu_a/projects/${proj.id}`, undefined, undefined, alice, 'DELETE')).status, 403);
@@ -399,6 +456,18 @@ test('实时脉搏 /api/pulse、18 枚徽章判定与教师端删除作品/留�
   assert.equal(delBody.removedPublishedId, 'card_a');
   const galleryAfter = await (await call('gallery', undefined, undefined, bob)).json();
   assert.equal(galleryAfter.cards.length, 0);
+
+  // 教师可一键清除测试学生账号在本课件中的全部记录（包括其展厅作品、徽章记录和看板行）
+  assert.equal((await call('gallery', { id: 'card_b', title: '测试号作品', html, versionNumber: 1 }, undefined, bob)).status, 200);
+  assert.equal((await call('badges/apply', { badgeId: 'teacher_helper', reason: '测试申请' }, undefined, bob)).status, 200);
+  assert.equal((await call('teacher/students/stu_b', undefined, undefined, bob, 'DELETE')).status, 403);
+  const delStu = await call('teacher/students/stu_b', undefined, undefined, teacher, 'DELETE');
+  assert.equal(delStu.status, 200);
+  assert.deepEqual((await delStu.json()).removedGalleryIds, ['card_b']);
+  const ovAfter = await (await call('teacher/overview', undefined, undefined, teacher)).json();
+  assert.equal(ovAfter.students.some((s) => s.studentId === 'stu_b'), false);
+  assert.equal(ovAfter.gallery.length, 0);
+  assert.equal(ovAfter.summary.pendingBadgeRequests, 0);
 });
 
 test('精准补丁模式、截断自动续写与补丁未命中整页兜底', async () => {
