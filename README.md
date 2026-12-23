@@ -11,14 +11,17 @@ pnpm install --frozen-lockfile
 pnpm typecheck
 node --test tests/studio.test.mjs
 pnpm build
-pnpm start
+test -s dist-server/server.mjs
+PORT=5189 pnpm start
 ```
 
-本机默认访问 http://127.0.0.1:5178 。本地独立服务只用于开发，未启用平台身份校验。通过服务进程环境设置 DEEPSEEK_API_KEY，可选 DEEPSEEK_BASE_URL 和 DEEPSEEK_MODEL。凭据不进入客户端或仓库。没有模型时明确报错，无模板回退。仅启动 Vite 不提供模型服务。
+启动后在另一个终端执行 `curl -fsS -o /dev/null -w "%{http_code}\n" http://127.0.0.1:5189/`，应返回 200。前端产物通过 `./assets/` 加载。启动时需要部署完整的 `dist` 和 `dist-server` 目录。
+
+未设置 PORT 时本机默认访问 http://127.0.0.1:5178 。本地独立服务只用于开发，未启用平台身份校验。通过服务进程环境设置 DEEPSEEK_API_KEY，可选 DEEPSEEK_BASE_URL 和 DEEPSEEK_MODEL。凭据不进入客户端或仓库。没有模型时明确报错，无模板回退。仅启动 Vite 不提供模型服务。
 
 ## rdfz.ai
 
-- 同步 lesson.application.json、sdk/server.cjs、server、scripts 及前端全部变动。构建生成 dist 和 dist-server，服务入口为 dist-server/server.cjs。不要提交构建目录、数据或本地配置。
+- 同步 lesson.application.json、sdk/server.cjs、server、scripts 及前端全部变动。构建生成 dist 和 dist-server，服务入口为 dist-server/server.mjs。不要提交构建目录、数据或本地配置。
 - 需要课件启用学校数据、平台桥接和模型访问权限。模型调用使用当前请求的 runtimeServices.chatCompletion。服务端只依据平台身份和数据目录授权。会话未登录时点击「学生登录」。登录后才允许生成和发布。
 - API 沿用当前课件挂载前缀。GET api/session 获取会话，POST api/ai/generate 接受 idea 及可选的 base（id、html），服务端生成提示词，返回 title、summary、html。发布探活使用静态首页 /，避免在没有请求上下文时走 SDK 业务接口。带上下文的 GET api/health 只检查服务存活。
 - 草稿和版本按课件路径、学校、班级和身份保存在当前浏览器。旧工坊的无身份草稿不会自动认领。清理浏览器数据前下载作品。导出的 HTML 可独立试玩，离线分数和投票仅在本次打开时保留。发布只提交当前作品及公开资料，不上传对话和历史。

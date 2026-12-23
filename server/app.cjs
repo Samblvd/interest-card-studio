@@ -333,15 +333,18 @@ async function handleApplicationApi(input) {
 }
 
 // 平台宿主模式（rdfz.ai 自动注入 RDFZ_APPLICATION_TOKEN）
-if (require.main !== module) {
-  module.exports = { handleApplicationApi };
-} else if (process.env.RDFZ_APPLICATION_TOKEN) {
-  const { startLessonApplication } = require('./rdfz-sdk.cjs');
-  startLessonApplication(handleApplicationApi);
-} else {
+module.exports = { handleApplicationApi, startServer };
+if (require.main === module) startServer();
+
+function startServer() {
+  if (process.env.RDFZ_APPLICATION_TOKEN) {
+    const { startLessonApplication } = require('./rdfz-sdk.cjs');
+    return startLessonApplication(handleApplicationApi);
+  }
+
   // 本地独立启动模式（方便开发者在自己电脑上 `pnpm start` 测试）
   const PORT = Number(process.env.PORT || 5178);
-  const HOSTNAME = process.env.HOSTNAME || '127.0.0.1';
+  const HOSTNAME = process.env.HOST || '127.0.0.1';
   const PUBLIC_DIR = path.resolve(__dirname, '..', 'dist');
   const MIME = {
     '.html': 'text/html; charset=utf-8',
